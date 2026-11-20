@@ -17,7 +17,7 @@ const WIKI_BASE_URL = "https://docs.derivative.ca";
 const HELP_SUBPATH =
   "Samples/Learn/OfflineHelp/https.docs.derivative.ca";
 
-function findHelpDir(): string | null {
+export function findHelpDir(): string | null {
   // Environment override
   if (process.env.TD_HELP_PATH) {
     return existsSync(process.env.TD_HELP_PATH)
@@ -52,38 +52,11 @@ function findHelpDir(): string | null {
 }
 
 // ---------------------------------------------------------------------------
-// File index (cached)
+// Search / match helpers (pure)
 // ---------------------------------------------------------------------------
 
-let cachedDir: string | null | undefined;
-let cachedIndex: string[] | null = null;
-
-function getHelpDir(): string | null {
-  if (cachedDir === undefined) {
-    cachedDir = findHelpDir();
-  }
-  return cachedDir;
-}
-
-function getIndex(): string[] | null {
-  const dir = getHelpDir();
-  if (!dir) return null;
-  if (!cachedIndex) {
-    cachedIndex = readdirSync(dir).filter((f) => f.endsWith(".htm"));
-  }
-  return cachedIndex;
-}
-
-// ---------------------------------------------------------------------------
-// Search / match
-// ---------------------------------------------------------------------------
-
-export function findPage(query: string): { file: string } | { suggestions: string[] } {
-  const index = getIndex();
-  if (!index) {
-    return { suggestions: [] };
-  }
-
+/** Find a page in a list of .htm file names: exact, case-insensitive, naming variants, then suggestions. */
+export function matchPage(index: string[], query: string): { file: string } | { suggestions: string[] } {
   // Normalize: "Noise CHOP" → "Noise_CHOP", "noiseCHOP Class" → "noiseCHOP_Class"
   const normalized = query.trim().replace(/\s+/g, "_");
 
@@ -117,7 +90,7 @@ export function findPage(query: string): { file: string } | { suggestions: strin
   return { suggestions: matches };
 }
 
-function buildVariants(name: string): string[] {
+export function buildVariants(name: string): string[] {
   const variants: string[] = [];
 
   // Try inserting underscore before family suffix: "NoiseCHOP" → "Noise_CHOP"
@@ -142,21 +115,19 @@ function buildVariants(name: string): string[] {
 }
 
 // ---------------------------------------------------------------------------
-// HTML → text extraction
+// HTML → text extraction (pure)
 // ---------------------------------------------------------------------------
 
-export function readPage(filename: string): string {
-  const dir = getHelpDir();
-  if (!dir) return "Error: TouchDesigner offline help directory not found.";
-
-  const filepath = resolve(dir, filename);
-  const html = readFileSync(filepath, "utf-8");
-
+/**
+ * Turn a MediaWiki page (offline mirror or docs.derivative.ca) into readable
+ * markdown-ish text. `fallbackTitle` is used when the page has no heading.
+ */
+export function parseWikiPage(html: string, fallbackTitle: string): string {
   // Extract title from raw HTML (full-page parse chokes on large MediaWiki pages)
   const titleMatch = html.match(/<h1[^>]*id="firstHeading"[^>]*>(.+?)<\/h1>/s);
   const title = titleMatch
     ? parseHTML(titleMatch[1]).text.trim()
-    : filename.replace(".htm", "");
+    : fallbackTitle;
 
   // Extract inner content region — find the mw-content-text div and stop at footer/nav
   // The content div is followed by navigation, categories, and footer elements
@@ -177,11 +148,8 @@ export function readPage(filename: string): string {
   content.querySelectorAll("script, style, .mw-editsection, #toc, .noprint")
     .forEach((el) => el.remove());
 
-  // Process the HTML into readable text
-  const formatted = formatContent(title, content);
-
-  // Strip any remaining boilerplate that slipped through
-  return stripBoilerplate(formatted);
+  // Process the HTML into readable text, then strip boilerplate that slipped through
+  return stripBoilerplate(formatContent(title, content));
 }
 
 function formatContent(title: string, node: any): string {
@@ -244,7 +212,6 @@ function processNode(node: any, lines: string[]): void {
     }
     case "div": {
       // Parameter divs have id matching the param code name
-      const id = node.getAttribute("id");
       const parName = node.querySelector(
         ".parNameCHOP, .parNameTOP, .parNameSOP, .parNameDAT, .parNameCOMP, .parNameMAT"
       );
@@ -291,11 +258,8 @@ function processNode(node: any, lines: string[]): void {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Boilerplate removal
-// ---------------------------------------------------------------------------
-
-function stripBoilerplate(text: string): string {
+/** Remove MediaWiki footers, navigation and family link lists. */
+export function stripBoilerplate(text: string): string {
   // Remove everything after common footer markers
   const footerMarkers = [
     /\n+TouchDesigner Build:[\s\S]*/,
@@ -327,122 +291,132 @@ function stripBoilerplate(text: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Web fallback
+// Help service
 // ---------------------------------------------------------------------------
 
-async function fetchFromWeb(query: string): Promise<string | null> {
-  // Normalize query to wiki page name format
-  const pageName = query.trim().replace(/\s+/g, "_");
-  const url = `${WIKI_BASE_URL}/${encodeURIComponent(pageName)}`;
+export interface HelpOptions {
+  /** Offline help folder; undefined finds it, null means none. */
+  dir?: string | null;
+  /** fetch implementation for the docs.derivative.ca fallback. */
+  fetch?: typeof globalThis.fetch;
+}
 
-  try {
-    const response = await fetch(url, {
-      headers: {
-        "User-Agent": "AcroMCP/1.0 (TouchDesigner Help Lookup)",
-      },
+export interface Help {
+  isAvailable(): boolean;
+  findPage(query: string): { file: string } | { suggestions: string[] };
+  readPage(filename: string): string;
+  lookup(query: string): Promise<string>;
+}
+
+export function createHelp(options: HelpOptions = {}): Help {
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  let cachedDir: string | null | undefined = options.dir;
+  let cachedIndex: string[] | null = null;
+
+  function getHelpDir(): string | null {
+    if (cachedDir === undefined) {
+      cachedDir = findHelpDir();
+    }
+    return cachedDir;
+  }
+
+  function getIndex(): string[] | null {
+    const dir = getHelpDir();
+    if (!dir) return null;
+    if (!cachedIndex) {
+      cachedIndex = readdirSync(dir).filter((f) => f.endsWith(".htm"));
+    }
+    return cachedIndex;
+  }
+
+  function isAvailable(): boolean {
+    return getHelpDir() !== null;
+  }
+
+  function findPage(query: string): { file: string } | { suggestions: string[] } {
+    const index = getIndex();
+    if (!index) return { suggestions: [] };
+    return matchPage(index, query);
+  }
+
+  function readPage(filename: string): string {
+    const dir = getHelpDir();
+    if (!dir) return "Error: TouchDesigner offline help directory not found.";
+    const html = readFileSync(resolve(dir, filename), "utf-8");
+    return parseWikiPage(html, filename.replace(".htm", ""));
+  }
+
+  async function fetchPage(url: string): Promise<Response> {
+    return fetchImpl(url, {
+      headers: { "User-Agent": "AcroMCP/1.0 (TouchDesigner Help Lookup)" },
     });
+  }
 
-    if (!response.ok) {
-      // Try common naming variants
-      const variants = buildVariants(pageName);
-      for (const variant of variants) {
-        const variantUrl = `${WIKI_BASE_URL}/${encodeURIComponent(variant)}`;
-        const variantResponse = await fetch(variantUrl, {
-          headers: {
-            "User-Agent": "AcroMCP/1.0 (TouchDesigner Help Lookup)",
-          },
-        });
-        if (variantResponse.ok) {
-          const html = await variantResponse.text();
-          return parseWebPage(html, variant);
+  async function fetchFromWeb(query: string): Promise<string | null> {
+    // Normalize query to wiki page name format
+    const pageName = query.trim().replace(/\s+/g, "_");
+    try {
+      const response = await fetchPage(`${WIKI_BASE_URL}/${encodeURIComponent(pageName)}`);
+      if (!response.ok) {
+        // Try common naming variants
+        for (const variant of buildVariants(pageName)) {
+          const variantResponse = await fetchPage(`${WIKI_BASE_URL}/${encodeURIComponent(variant)}`);
+          if (variantResponse.ok) {
+            return parseWikiPage(await variantResponse.text(), variant.replace(/_/g, " "));
+          }
         }
+        return null;
       }
+      return parseWikiPage(await response.text(), pageName.replace(/_/g, " "));
+    } catch {
+      // Network error or other issue
       return null;
     }
-
-    const html = await response.text();
-    return parseWebPage(html, pageName);
-  } catch (error) {
-    // Network error or other issue
-    return null;
-  }
-}
-
-function parseWebPage(html: string, pageName: string): string {
-  // Extract title
-  const titleMatch = html.match(/<h1[^>]*id="firstHeading"[^>]*>(.+?)<\/h1>/s);
-  const title = titleMatch
-    ? parseHTML(titleMatch[1]).text.trim()
-    : pageName.replace(/_/g, " ");
-
-  // Extract content region
-  const contentMatch = html.match(
-    /<div id="mw-content-text"[^>]*>([\s\S]+?)(?=<div[^>]*(?:id="catlinks"|class="printfooter"|id="mw-navigation"))/
-  );
-  if (!contentMatch) {
-    const fallbackMatch = html.match(/<div id="mw-content-text"[^>]*>([\s\S]+?)<\/div>\s*<div/);
-    if (!fallbackMatch) return title || "No content found.";
-    return formatContent(title, parseHTML(fallbackMatch[1]));
   }
 
-  const content = parseHTML(contentMatch[1]);
+  async function lookup(query: string): Promise<string> {
+    // Try offline help first
+    if (isAvailable()) {
+      const result = findPage(query);
 
-  // Remove unwanted elements
-  content.querySelectorAll("script, style, .mw-editsection, #toc, .noprint")
-    .forEach((el) => el.remove());
+      if ("file" in result) {
+        return readPage(result.file);
+      }
 
-  const formatted = formatContent(title, content);
-  return stripBoilerplate(formatted);
-}
+      // No exact match in offline help — try web fallback before showing suggestions
+      const webResult = await fetchFromWeb(query);
+      if (webResult) {
+        return webResult + "\n\n---\n*Fetched from docs.derivative.ca (not in offline help)*";
+      }
 
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
+      // Web also failed — show suggestions from offline help
+      if (result.suggestions.length > 0) {
+        return (
+          `No exact match for "${query}". Did you mean:\n` +
+          result.suggestions.map((s) => `- ${s}`).join("\n")
+        );
+      }
 
-export function isAvailable(): boolean {
-  return getHelpDir() !== null;
-}
-
-export async function lookup(query: string): Promise<string> {
-  // Try offline help first
-  if (isAvailable()) {
-    const result = findPage(query);
-
-    if ("file" in result) {
-      return readPage(result.file);
+      return `No pages found matching "${query}". Try a different search term.`;
     }
 
-    // No exact match in offline help — try web fallback before showing suggestions
+    // Offline help not available — try web directly
     const webResult = await fetchFromWeb(query);
     if (webResult) {
-      return webResult + "\n\n---\n*Fetched from docs.derivative.ca (not in offline help)*";
+      return webResult + "\n\n---\n*Fetched from docs.derivative.ca (offline help not available)*";
     }
 
-    // Web also failed — show suggestions from offline help
-    if (result.suggestions.length > 0) {
-      return (
-        `No exact match for "${query}". Did you mean:\n` +
-        result.suggestions.map((s) => `- ${s}`).join("\n")
-      );
-    }
-
-    return `No pages found matching "${query}". Try a different search term.`;
+    return (
+      `No pages found matching "${query}".\n\n` +
+      "Offline help not found at: " +
+      (process.platform === "win32"
+        ? "C:\\Program Files\\Derivative\\TouchDesigner\\" +
+          "Samples\\Learn\\OfflineHelp\\https.docs.derivative.ca"
+        : "/Applications/Derivative/TouchDesigner.app/...") +
+      "\nSet TD_HELP_PATH environment variable to override.\n" +
+      "Web lookup also failed — check your network connection."
+    );
   }
 
-  // Offline help not available — try web directly
-  const webResult = await fetchFromWeb(query);
-  if (webResult) {
-    return webResult + "\n\n---\n*Fetched from docs.derivative.ca (offline help not available)*";
-  }
-
-  return (
-    `No pages found matching "${query}".\n\n` +
-    "Offline help not found at: " +
-    (process.platform === "win32"
-      ? "C:\\Program Files\\Derivative\\TouchDesigner\\" +
-        "Samples\\Learn\\OfflineHelp\\https.docs.derivative.ca"
-      : "/Applications/Derivative/TouchDesigner.app/...") +
-    "\nSet TD_HELP_PATH environment variable to override.\n" +
-    "Web lookup also failed — check your network connection."
-  );
+  return { isAvailable, findPage, readPage, lookup };
 }

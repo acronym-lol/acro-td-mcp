@@ -1,0 +1,101 @@
+import { test, describe } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { buildVariants, createHelp, matchPage, parseWikiPage, stripBoilerplate } from "../../src/help.ts";
+import { noNetwork } from "./helpers/harness.ts";
+
+// A hand-written page in the shape of TouchDesigner's offline MediaWiki help:
+// the content sits in mw-parser-output wrappers that also hold the footer, so
+// the region the parser cuts out leaves those wrappers unclosed, as on real pages.
+const PAGE = `<!DOCTYPE html><html><body>
+<h1 id="firstHeading" class="firstHeading">Noise <i>TOP</i></h1>
+<div id="mw-content-text" class="mw-body-content"><div class="mw-parser-output"><div class="mw-parser-output">
+<h2><span class="mw-headline">Summary</span><span class="mw-editsection">[edit]</span></h2>
+<p>Makes a noise pattern.</p>
+<div id="toc">Contents should be removed</div>
+<h2>Parameters - Noise Page</h2>
+<div id="seed"><span class="parNameTOP">Seed</span> <code>seed</code> - Any number; changes the pattern.</div>
+<table><tr><th>Name</th><th>Value</th></tr><tr><td>a</td><td>1</td></tr></table>
+<ul><li>first</li><li>second</li></ul>
+<div class="printfooter">Retrieved from "https://docs.derivative.ca/Noise_TOP"</div>
+</div></div></div>
+</body></html>`;
+
+describe("page matching", () => {
+  const index = ["Noise_TOP.htm", "Noise_CHOP.htm", "NoiseTOP_Class.htm", "Composite_TOP.htm"];
+
+  test("exact, case-insensitive and variant matches", () => {
+    assert.deepEqual(matchPage(index, "Noise TOP"), { file: "Noise_TOP.htm" });
+    assert.deepEqual(matchPage(index, "noise top"), { file: "Noise_TOP.htm" });
+    assert.deepEqual(matchPage(index, "compositeTOP"), { file: "Composite_TOP.htm" });
+    assert.deepEqual(matchPage(index, "NoiseTOP Class"), { file: "NoiseTOP_Class.htm" });
+  });
+
+  test("no match gives suggestions", () => {
+    assert.deepEqual(matchPage(index, "noise"), { suggestions: ["Noise_TOP", "Noise_CHOP", "NoiseTOP_Class"] });
+  });
+
+  test("buildVariants splits the family suffix and tries _Class", () => {
+    assert.deepEqual(buildVariants("noiseCHOP"), ["noise_CHOP", "Noise_CHOP", "noiseCHOP_Class"]);
+    assert.deepEqual(buildVariants("compositeTOP"), ["composite_TOP", "Composite_TOP", "compositeTOP_Class"]);
+  });
+});
+
+describe("page parsing", () => {
+  test("keeps the title, headings, parameters, tables and lists", () => {
+    const out = parseWikiPage(PAGE, "fallback");
+    assert.match(out, /^# Noise TOP/);
+    assert.match(out, /## Summary/);
+    assert.match(out, /Makes a noise pattern\./);
+    assert.match(out, /\*\*Seed\*\* `seed` — Any number; changes the pattern\./);
+    assert.match(out, /Name \| Value/);
+    assert.match(out, /- second/);
+  });
+
+  test("drops edit links, the table of contents and the footer", () => {
+    const out = parseWikiPage(PAGE, "fallback");
+    assert.doesNotMatch(out, /\[edit\]/);
+    assert.doesNotMatch(out, /Contents should be removed/);
+    assert.doesNotMatch(out, /Retrieved from/);
+  });
+
+  test("stripBoilerplate cuts navigation and footers", () => {
+    assert.equal(stripBoilerplate("Body text\n\n## Navigation menu\nLinks"), "Body text");
+    assert.equal(stripBoilerplate("Body\n\nThis page was last edited on 1 Jan"), "Body");
+  });
+});
+
+describe("lookup", () => {
+  test("reads a page from the offline help folder", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acro-help-"));
+    try {
+      fs.writeFileSync(path.join(dir, "Noise_TOP.htm"), PAGE);
+      const help = createHelp({ dir, fetch: noNetwork });
+      assert.equal(help.isAvailable(), true);
+      assert.match(await help.lookup("Noise TOP"), /^# Noise TOP/);
+      assert.match(await help.lookup("Nois"), /Did you mean:\n- Noise_TOP/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("falls back to docs.derivative.ca when there is no offline help", async () => {
+    const urls: string[] = [];
+    const fakeFetch: typeof globalThis.fetch = async (input) => {
+      urls.push(String(input));
+      return new Response(PAGE, { status: 200 });
+    };
+    const help = createHelp({ dir: null, fetch: fakeFetch });
+    const out = await help.lookup("Noise TOP");
+    assert.equal(urls[0], "https://docs.derivative.ca/Noise_TOP");
+    assert.match(out, /^# Noise TOP/);
+    assert.match(out, /offline help not available/);
+  });
+
+  test("says so when nothing is found anywhere", async () => {
+    const help = createHelp({ dir: null, fetch: noNetwork });
+    assert.match(await help.lookup("Nothing Here"), /No pages found matching "Nothing Here"/);
+  });
+});

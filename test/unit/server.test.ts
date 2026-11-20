@@ -1,0 +1,168 @@
+import { test, describe, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { startHarness, type Harness } from "./helpers/harness.ts";
+import { FAKE_TOKEN } from "./helpers/fake-td.ts";
+import { DEFAULT_REFERENCE_DIR, VALID_TOPICS } from "../../src/server.ts";
+
+/** Each tool, the arguments it's called with, and the AcroMCP route it must hit. */
+const ROUTE_CASES: Array<{ tool: string; args: Record<string, unknown>; route: string; sent?: Record<string, unknown> }> = [
+  { tool: "td_health", args: {}, route: "GET /" },
+  { tool: "td_execute", args: { code: "1+1", from_op: "/project1" }, route: "POST /api/exec", sent: { code: "1+1", from_op: "/project1" } },
+  { tool: "td_op", args: { path: "/project1/noise1" }, route: "GET /api/op", sent: { path: "/project1/noise1" } },
+  { tool: "td_children", args: { path: "/project1", depth: 2, tags: "a,b" }, route: "GET /api/children", sent: { path: "/project1", depth: "2", tags: "a,b" } },
+  { tool: "td_get_par", args: { path: "/n", name: "tx" }, route: "GET /api/par", sent: { path: "/n", name: "tx" } },
+  { tool: "td_set_par", args: { path: "/n", name: "tx", value: 2 }, route: "POST /api/par", sent: { path: "/n", name: "tx", value: 2 } },
+  { tool: "td_top_preview", args: { path: "/out1" }, route: "GET /api/top", sent: { path: "/out1" } },
+  { tool: "td_panel_preview", args: { path: "/p" }, route: "POST /api/panel/start", sent: { path: "/p" } },
+  { tool: "td_panel_click", args: { path: "/p", u: 0.5, v: 0.25 }, route: "POST /api/panel/click", sent: { path: "/p", u: 0.5, v: 0.25 } },
+  { tool: "td_pane", args: {}, route: "GET /api/editor/pane" },
+  { tool: "td_selection", args: {}, route: "GET /api/editor/selection" },
+  { tool: "td_bounds", args: { path: "/n" }, route: "GET /api/bounds", sent: { path: "/n" } },
+  { tool: "td_layout", args: { path: "/project1" }, route: "GET /api/layout", sent: { path: "/project1" } },
+  { tool: "td_errors", args: { path: "/project1", recurse: false }, route: "GET /api/errors", sent: { path: "/project1", recurse: "false" } },
+  { tool: "td_find_empty", args: { path: "/project1", w: 100, h: 50, margin: 10 }, route: "GET /api/find-empty", sent: { path: "/project1", w: "100", h: "50", margin: "10" } },
+];
+
+describe("tools reach AcroMCP", () => {
+  let h: Harness;
+  before(async () => { h = await startHarness(); });
+  after(async () => { await h.close(); });
+
+  for (const c of ROUTE_CASES) {
+    test(`${c.tool} → ${c.route}`, async () => {
+      h.td.requests.length = 0;
+      const reply = await h.call(c.tool, c.args);
+      assert.equal(reply.isError, false, reply.text);
+
+      const req = h.td.requests.find((r) => `${r.method} ${r.path}` === c.route);
+      assert.ok(req, `no ${c.route} request; got ${h.td.requests.map((r) => `${r.method} ${r.path}`).join(", ")}`);
+      assert.equal(req.headers.authorization, `Bearer ${FAKE_TOKEN}`);
+      if (req.method === "POST") {
+        assert.equal(req.headers["content-type"], "application/json");
+      }
+      if (c.sent) {
+        const sent = req.method === "POST" ? (req.body as Record<string, unknown>) : req.query;
+        for (const [key, value] of Object.entries(c.sent)) {
+          assert.deepEqual(sent[key], value, `${key} sent to ${c.route}`);
+        }
+      }
+    });
+  }
+
+  test("no tool reply contains the registry token", async () => {
+    for (const c of ROUTE_CASES) {
+      const reply = await h.call(c.tool, c.args);
+      assert.ok(!reply.text.includes(FAKE_TOKEN), `${c.tool} leaked the token`);
+    }
+    const instances = await h.call("td_instances");
+    assert.ok(!instances.text.includes(FAKE_TOKEN), "td_instances leaked the token");
+    assert.match(instances.text, /"is_selected": true/);
+  });
+});
+
+describe("td_guide", () => {
+  let h: Harness;
+  before(async () => { h = await startHarness(); });
+  after(async () => { await h.close(); });
+
+  test("with no topic returns guide.md", async () => {
+    const reply = await h.call("td_guide");
+    assert.equal(reply.text, readFileSync(resolve(DEFAULT_REFERENCE_DIR, "guide.md"), "utf-8"));
+  });
+
+  for (const topic of VALID_TOPICS) {
+    test(`topic ${topic} returns ${topic}.md`, async () => {
+      const reply = await h.call("td_guide", { topic });
+      assert.equal(reply.isError, false);
+      assert.equal(reply.text, readFileSync(resolve(DEFAULT_REFERENCE_DIR, `${topic}.md`), "utf-8"));
+    });
+  }
+
+  test("an unknown topic is a failed call", async () => {
+    const reply = await h.call("td_guide", { topic: "nope" });
+    assert.equal(reply.isError, true);
+  });
+});
+
+describe("errors from TouchDesigner", () => {
+  let h: Harness;
+  before(async () => { h = await startHarness(); });
+  after(async () => { await h.close(); });
+
+  test("a rejected token is a failed call that says how to recover", async () => {
+    h.td.route("GET /", () => ({ status: 401, body: { error: "Missing or wrong AcroMCP token" } }));
+    const reply = await h.call("td_health");
+    assert.equal(reply.isError, true);
+    assert.match(reply.text, /rejected the request token/);
+  });
+
+  test("a refused request (403) is a failed call", async () => {
+    h.td.route("GET /api/op", () => ({ status: 403, body: { error: "AcroMCP only accepts requests from this machine" } }));
+    const reply = await h.call("td_op", { path: "/x" });
+    assert.equal(reply.isError, true);
+    assert.match(reply.text, /only accepts requests from this machine/);
+  });
+
+  test("a 404 from TouchDesigner is a failed call",
+    { todo: "Phase 1: today 400/404/500 bodies come back as normal results" },
+    async () => {
+      h.td.route("GET /api/par", () => ({ status: 404, body: { error: "Operator not found: /missing" } }));
+      const reply = await h.call("td_get_par", { path: "/missing", name: "tx" });
+      assert.equal(reply.isError, true);
+    });
+
+  test("a failed Python run is a failed call",
+    { todo: "Phase 1: today a 400 {success:false} comes back as a normal result" },
+    async () => {
+      h.td.route("POST /api/exec", () => ({ status: 400, body: { success: false, error: "division by zero" } }));
+      const reply = await h.call("td_execute", { code: "1/0" });
+      assert.equal(reply.isError, true);
+    });
+});
+
+describe("panel preview", () => {
+  let h: Harness;
+  before(async () => { h = await startHarness(); });
+  after(async () => { await h.close(); });
+
+  test("polls until the capture is ready", async () => {
+    let polls = 0;
+    h.td.route("GET /api/panel/result", () => {
+      polls += 1;
+      return polls < 3
+        ? { status: 202, body: { status: "capturing" } }
+        : { body: { status: "ready", path: "/p", name: "p", type: "containerCOMP", width: 8, height: 4, file: "/tmp/p.png" } };
+    });
+    const reply = await h.call("td_panel_preview", { path: "/p" });
+    assert.equal(reply.isError, false, reply.text);
+    assert.equal(polls, 3);
+    assert.match(reply.text, /"width": 8/);
+  });
+
+  test("a capture that never finishes is a failed call", async () => {
+    h.td.route("GET /api/panel/result", () => ({ status: 202, body: { status: "capturing" } }));
+    const reply = await h.call("td_panel_preview", { path: "/p" });
+    assert.equal(reply.isError, true);
+    assert.match(reply.text, /timed out/);
+  });
+});
+
+describe("no TouchDesigner", () => {
+  test("a refused connection is a failed call that names the port", async () => {
+    const h = await startHarness();
+    const port = h.td.port;
+    await h.td.close();
+    try {
+      // The registry is gone with the fake TD's folder, so the client keeps its
+      // last selected instance and reports that it isn't running.
+      const reply = await h.call("td_health");
+      assert.equal(reply.isError, true);
+      assert.match(reply.text, /isn't running|Cannot connect/);
+      assert.ok(port > 0);
+    } finally {
+      await h.mcp.close();
+    }
+  });
+});

@@ -26,7 +26,8 @@ interface InstanceRegistry {
 
 // --- Registry Functions ---
 
-function getRegistryPath(): string {
+/** Where AcroMCP writes the shared instance registry. */
+export function defaultRegistryPath(): string {
   return path.join(os.tmpdir(), "acro-td-mcp-instances.json");
 }
 
@@ -39,8 +40,8 @@ function isProcessRunning(pid: number): boolean {
   }
 }
 
-export function readRegistry(): TDInstance[] {
-  const registryPath = getRegistryPath();
+/** The registry's instances whose process is still running; [] if missing or unreadable. */
+export function readRegistry(registryPath: string = defaultRegistryPath()): TDInstance[] {
   if (!fs.existsSync(registryPath)) {
     return [];
   }
@@ -55,14 +56,15 @@ export function readRegistry(): TDInstance[] {
   }
 }
 
-function normalizePath(p: string): string {
+export function normalizePath(p: string): string {
   return p.replace(/\\/g, "/").toLowerCase();
 }
 
-function findInstanceForCwd(instances: TDInstance[]): TDInstance | null {
+/** The instance a server started in `cwdPath` should talk to, or null if none are running. */
+export function pickInstance(instances: TDInstance[], cwdPath: string): TDInstance | null {
   if (instances.length === 0) return null;
 
-  const cwd = normalizePath(process.cwd());
+  const cwd = normalizePath(cwdPath);
 
   // First try exact match
   for (const inst of instances) {
@@ -252,16 +254,34 @@ export interface FindEmptyResult {
 
 // --- Client ---
 
+export interface ClientOptions {
+  /** Registry file to read (default: the shared one in the OS temp folder). */
+  registryPath?: string;
+  /** Working directory used to pick an instance (default: process.cwd()). */
+  cwd?: string;
+  /** Pin a port instead of picking an instance (default: $ACRO_TD_MCP_PORT). */
+  port?: string | number;
+  /** fetch implementation (default: the global one). */
+  fetch?: typeof globalThis.fetch;
+}
+
 export class AcroMCPClient {
   private baseUrl: string;
   private port: number;
   // True when ACRO_TD_MCP_PORT pins the port; otherwise the port follows the selected instance
   private fixedPort = false;
   private selectedInstance: TDInstance | null = null;
+  private readonly registryPath: string;
+  private readonly cwd: string;
+  private readonly fetchImpl: typeof globalThis.fetch;
 
-  constructor() {
+  constructor(options: ClientOptions = {}) {
+    this.registryPath = options.registryPath ?? defaultRegistryPath();
+    this.cwd = options.cwd ?? process.cwd();
+    this.fetchImpl = options.fetch ?? globalThis.fetch;
+
     // Check for explicit port override first
-    const envPort = process.env.ACRO_TD_MCP_PORT;
+    const envPort = options.port ?? process.env.ACRO_TD_MCP_PORT;
     if (envPort) {
       this.fixedPort = true;
       this.port = Number(envPort);
@@ -270,8 +290,8 @@ export class AcroMCPClient {
     }
 
     // Auto-select instance from registry
-    const instances = readRegistry();
-    const instance = findInstanceForCwd(instances);
+    const instances = readRegistry(this.registryPath);
+    const instance = pickInstance(instances, this.cwd);
     if (instance) {
       this.selectedInstance = instance;
       this.port = instance.port;
@@ -291,7 +311,7 @@ export class AcroMCPClient {
    * again; a different project never is.
    */
   private currentInstance(): TDInstance | null {
-    const instances = readRegistry();
+    const instances = readRegistry(this.registryPath);
     if (this.fixedPort) {
       return instances.find((i) => i.port === this.port) ?? null;
     }
@@ -301,7 +321,7 @@ export class AcroMCPClient {
       ? instances.find((i) => i.pid === prev.pid) ??
         instances.find((i) => normalizePath(i.project_path) === normalizePath(prev.project_path)) ??
         null
-      : findInstanceForCwd(instances); // nothing was running when this server started
+      : pickInstance(instances, this.cwd); // nothing was running when this server started
 
     if (instance) {
       this.selectedInstance = instance;
@@ -315,7 +335,12 @@ export class AcroMCPClient {
    * Get all registered TD instances
    */
   getInstances(): TDInstance[] {
-    return readRegistry();
+    return readRegistry(this.registryPath);
+  }
+
+  /** The working directory instances are matched against. */
+  get workingDirectory(): string {
+    return this.cwd;
   }
 
   /**
@@ -329,7 +354,7 @@ export class AcroMCPClient {
    * Switch to a different instance by port or project name
    */
   selectInstance(portOrName: number | string): TDInstance | null {
-    const instances = readRegistry();
+    const instances = readRegistry(this.registryPath);
     let instance: TDInstance | undefined;
 
     if (typeof portOrName === "number") {
@@ -349,7 +374,7 @@ export class AcroMCPClient {
     return null;
   }
 
-  private async fetch(path: string, options?: RequestInit): Promise<unknown> {
+  private async request(path: string, options?: RequestInit): Promise<unknown> {
     // Look the instance up on every request, so a TD restart (new token) or a
     // move to another port is picked up without restarting this server.
     const instance = this.currentInstance();
@@ -365,8 +390,9 @@ export class AcroMCPClient {
 
     let res: Response;
     try {
-      res = await fetch(url, { ...options, headers });
-    } catch (err) {
+      const fetchImpl = this.fetchImpl;
+      res = await fetchImpl(url, { ...options, headers });
+    } catch {
       throw new Error(
         `Cannot connect to TouchDesigner at ${this.baseUrl}. ` +
         `Is TouchDesigner running with AcroMCP active?`
@@ -389,13 +415,13 @@ export class AcroMCPClient {
   }
 
   async health(): Promise<HealthResult> {
-    return this.fetch("/") as Promise<HealthResult>;
+    return this.request("/") as Promise<HealthResult>;
   }
 
   async execute(code: string, fromOp?: string): Promise<ExecResult> {
     const body: Record<string, string> = { code };
     if (fromOp) body.from_op = fromOp;
-    return this.fetch("/api/exec", {
+    return this.request("/api/exec", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -405,7 +431,7 @@ export class AcroMCPClient {
   async getOp(path: string, extra?: string): Promise<OpInfo> {
     const params = new URLSearchParams({ path });
     if (extra) params.set("extra", extra);
-    return this.fetch(`/api/op?${params}`) as Promise<OpInfo>;
+    return this.request(`/api/op?${params}`) as Promise<OpInfo>;
   }
 
   async getChildren(
@@ -415,18 +441,18 @@ export class AcroMCPClient {
     if (path) params.set("path", path);
     if (depth !== undefined) params.set("depth", String(depth));
     if (tags) params.set("tags", tags);
-    return this.fetch(`/api/children?${params}`) as Promise<ChildrenResult>;
+    return this.request(`/api/children?${params}`) as Promise<ChildrenResult>;
   }
 
   async getPar(path: string, name: string): Promise<ParResult> {
     const params = new URLSearchParams({ path, name });
-    return this.fetch(`/api/par?${params}`) as Promise<ParResult>;
+    return this.request(`/api/par?${params}`) as Promise<ParResult>;
   }
 
   async setPar(
     path: string, name: string, value: unknown
   ): Promise<SetParResult> {
-    return this.fetch("/api/par", {
+    return this.request("/api/par", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path, name, value }),
@@ -435,12 +461,12 @@ export class AcroMCPClient {
 
   async getTopPreview(path: string): Promise<TopPreviewResult> {
     const params = new URLSearchParams({ path });
-    return this.fetch(`/api/top?${params}`) as Promise<TopPreviewResult>;
+    return this.request(`/api/top?${params}`) as Promise<TopPreviewResult>;
   }
 
   async getPanelPreview(path: string): Promise<PanelPreviewResult> {
     // Phase 1: Start capture
-    const startResp = (await this.fetch("/api/panel/start", {
+    const startResp = (await this.request("/api/panel/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path }),
@@ -455,7 +481,7 @@ export class AcroMCPClient {
     for (let i = 0; i < 20; i++) {
       await new Promise((resolve) => setTimeout(resolve, 50));
 
-      const result = (await this.fetch("/api/panel/result")) as {
+      const result = (await this.request("/api/panel/result")) as {
         status: string;
       } & Partial<PanelPreviewResult>;
 
@@ -479,7 +505,7 @@ export class AcroMCPClient {
     if (options?.middle !== undefined) body.middle = options.middle;
     if (options?.right !== undefined) body.right = options.right;
 
-    return this.fetch("/api/panel/click", {
+    return this.request("/api/panel/click", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -487,29 +513,29 @@ export class AcroMCPClient {
   }
 
   async getPane(): Promise<PaneResult> {
-    return this.fetch("/api/editor/pane") as Promise<PaneResult>;
+    return this.request("/api/editor/pane") as Promise<PaneResult>;
   }
 
   async getSelection(): Promise<SelectionResult> {
-    return this.fetch("/api/editor/selection") as Promise<SelectionResult>;
+    return this.request("/api/editor/selection") as Promise<SelectionResult>;
   }
 
   async getBounds(path: string): Promise<BoundsResult> {
     const params = new URLSearchParams({ path });
-    return this.fetch(`/api/bounds?${params}`) as Promise<BoundsResult>;
+    return this.request(`/api/bounds?${params}`) as Promise<BoundsResult>;
   }
 
   async getLayout(path?: string): Promise<LayoutResult> {
     const params = new URLSearchParams();
     if (path) params.set("path", path);
-    return this.fetch(`/api/layout?${params}`) as Promise<LayoutResult>;
+    return this.request(`/api/layout?${params}`) as Promise<LayoutResult>;
   }
 
   async getErrors(path?: string, recurse?: boolean): Promise<ErrorsResult> {
     const params = new URLSearchParams();
     if (path) params.set("path", path);
     if (recurse !== undefined) params.set("recurse", String(recurse));
-    return this.fetch(`/api/errors?${params}`) as Promise<ErrorsResult>;
+    return this.request(`/api/errors?${params}`) as Promise<ErrorsResult>;
   }
 
   async findEmpty(
@@ -519,6 +545,6 @@ export class AcroMCPClient {
     if (w !== undefined) params.set("w", String(w));
     if (h !== undefined) params.set("h", String(h));
     if (margin !== undefined) params.set("margin", String(margin));
-    return this.fetch(`/api/find-empty?${params}`) as Promise<FindEmptyResult>;
+    return this.request(`/api/find-empty?${params}`) as Promise<FindEmptyResult>;
   }
 }

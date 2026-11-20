@@ -1,14 +1,11 @@
 from json import loads, dumps
 from io import StringIO
 from datetime import datetime
-import hmac
-import ipaddress
 import os
 import secrets
 import sys
 import tempfile
 import traceback
-import json
 
 from CallbacksExt import CallbacksExt
 from AcroVersionExt import AcroVersionExt
@@ -18,39 +15,33 @@ import TDJSON
 TDF = op.TDModules.mod.TDFunctions
 
 
-def _header(request, name):
-    """Case-insensitive lookup of an HTTP header in the webserverDAT request dict."""
-    name = name.lower()
-    for key, value in request.items():
-        if isinstance(key, str) and key.lower() == name:
-            return str(value)
-    return ''
+def _loadCore():
+    """
+    The pure-logic module (scripts/acromcp_core.py), or None if it can't be found.
 
-
-def _hostPart(address):
-    """Strip the port from 'host:port' or '[v6]:port'."""
-    address = (address or '').strip()
-    if address.startswith('['):
-        return address[1:].split(']', 1)[0]
-    if address.count(':') == 1:
-        return address.split(':', 1)[0]
-    return address
-
-
-def _isLoopbackClient(address):
-    """True if the client address (as reported by the webserverDAT) is this machine."""
+    It normally comes from the `acromcp_core` Text DAT next to this one. A
+    component saved before that DAT existed still finds the file beside this
+    extension's synced file on disk.
+    """
     try:
-        ip = ipaddress.ip_address(_hostPart(address))
-    except ValueError:
-        return False
-    if getattr(ip, 'ipv4_mapped', None):
-        ip = ip.ipv4_mapped
-    return ip.is_loopback
+        import acromcp_core
+        return acromcp_core
+    except ImportError:
+        pass
+    try:
+        import importlib.util
+        path = os.path.join(os.path.dirname(me.par.file.eval()), 'acromcp_core.py')
+        if os.path.isfile(path):
+            spec = importlib.util.spec_from_file_location('acromcp_core', path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    except Exception:
+        pass
+    return None
 
 
-def _isLoopbackHost(host):
-    """True if the Host header names this machine. Blocks DNS rebinding."""
-    return _hostPart(host).lower() in ('localhost', '127.0.0.1', '::1')
+core = _loadCore()
 
 
 class AcroMCP(CallbacksExt, AcroVersionExt):
@@ -124,6 +115,12 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         # until then all requests are rejected.
         self._token = None
 
+        if core is None:
+            self.ownerComp.addScriptError(
+                'AcroMCP: acromcp_core not found. Add a Text DAT named acromcp_core '
+                'synced to scripts/acromcp_core.py, or update AcroMCP.tox.')
+            return
+
         # Register this instance in the shared registry
         try:
             self._registerInstance()
@@ -135,153 +132,36 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
     # Instance Registry Management
     # -------------------------------------------------------------------------
 
-    def _getRegistryPath(self):
-        """Get path to the shared instance registry file."""
-        return os.path.join(tempfile.gettempdir(), 'acro-td-mcp-instances.json')
-
-    def _readRegistry(self):
-        """Read the instance registry, return empty list if missing."""
-        path = self._getRegistryPath()
-        if not os.path.exists(path):
-            return []
-        try:
-            with open(path, 'r') as f:
-                data = json.load(f)
-                return data.get('instances', [])
-        except (json.JSONDecodeError, IOError):
-            return []
-
-    def _writeRegistry(self, instances):
-        """Write the instance registry, readable by this user only (it holds the tokens)."""
-        path = self._getRegistryPath()
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, 'w') as f:
-            json.dump({'instances': instances}, f, indent=2)
-        if os.name != 'nt':
-            # os.open's mode only applies when it creates the file
-            os.chmod(path, 0o600)
-
-    def _isPortListening(self, port):
-        """True if something already accepts connections on the port."""
-        import socket
-        try:
-            with socket.create_connection(('127.0.0.1', port), timeout=0.2):
-                return True
-        except OSError:
-            return False
-
-    def _isProcessAlive(self, pid):
-        """True if a process with this PID is running."""
-        if not pid:
-            return False
-        if os.name == 'nt':
-            # os.kill(pid, 0) isn't a probe on Windows (signal 0 is CTRL_C_EVENT)
-            import ctypes
-            from ctypes import wintypes
-            kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-            kernel32.OpenProcess.restype = wintypes.HANDLE
-            kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-            kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
-            kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
-            handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-            if not handle:
-                return ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED: running, not ours
-            try:
-                code = wintypes.DWORD()
-                kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
-                return code.value == 259  # STILL_ACTIVE
-            finally:
-                kernel32.CloseHandle(handle)
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
-        return True
-
-    def _cleanStaleEntries(self, instances):
-        """Remove entries whose process has exited."""
-        # Not a port test: on Windows, binding localhost succeeds while another
-        # TD's webserver listens on 0.0.0.0, so live instances looked stale and
-        # the next instance took their port.
-        return [inst for inst in instances if self._isProcessAlive(inst.get('pid'))]
-
-    def _isPortReserved(self, port):
-        """
-        True if the OS refuses to bind the port at all - on Windows, a range
-        reserved by WinNAT (Hyper-V, WSL, Docker). Such a port looks free to
-        netstat, but the webserver can never listen on it.
-        """
-        import socket
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.bind(('0.0.0.0', port))
-        except PermissionError:
-            return True
-        except OSError:
-            # In use - possibly by this instance's own webserver. The registry
-            # already tracks other instances.
-            return False
-        return False
-
-    def _findAvailablePort(self, instances, start=54200, max_port=54209):
-        """
-        Find the lowest port not used by other instances, not reserved by the OS,
-        and with nothing else listening on it. TD's webserver will share a port
-        that's already in use, so a bind test alone can't catch that.
-        """
-        used_ports = {inst.get('port') for inst in instances}
-        # This instance's webserver may already be listening on its saved port
-        own_port = self.ownerComp.par.Webserverport.eval() if hasattr(self.ownerComp.par, 'Webserverport') else None
-        for port in range(start, max_port + 1):
-            if port in used_ports or self._isPortReserved(port):
-                continue
-            if port != own_port and self._isPortListening(port):
-                continue
-            return port
-        raise RuntimeError(f"No available ports in range {start}-{max_port}")
-
     def _registerInstance(self):
-        """Register this TD instance in the shared registry."""
-        instances = self._readRegistry()
-        # On re-init (e.g. after editing this file) keep this process's port and
-        # token, so the MCP client isn't stranded. Then drop the old entry.
-        my_pid = os.getpid()
-        mine = next((inst for inst in instances if inst.get('pid') == my_pid), {})
-        instances = [inst for inst in instances if inst.get('pid') != my_pid]
-        instances = self._cleanStaleEntries(instances)
-
-        port = mine.get('port')
-        if not port or port in {inst.get('port') for inst in instances}:
-            port = self._findAvailablePort(instances)
-        self._token = mine.get('token') or secrets.token_urlsafe(32)
+        """Register this TD instance in the shared registry (logic in acromcp_core)."""
+        path = core.registry_path()
+        # This instance's webserver may already be listening on its saved port
+        own_port = (self.ownerComp.par.Webserverport.eval()
+                    if hasattr(self.ownerComp.par, 'Webserverport') else None)
+        instances, entry = core.plan_registration(
+            core.read_registry(path),
+            pid=os.getpid(),
+            project_name=project.name,
+            project_path=project.folder,
+            now_iso=datetime.now().isoformat(),
+            new_token=lambda: secrets.token_urlsafe(32),
+            pick_port=lambda others: core.find_available_port(others, own_port=own_port),
+        )
+        self._token = entry['token']
 
         # Set the webserver port parameter
         if hasattr(self.ownerComp.par, 'Webserverport'):
-            self.ownerComp.par.Webserverport = port
+            self.ownerComp.par.Webserverport = entry['port']
 
-        # Add this instance to registry
-        instances.append({
-            'port': port,
-            'project_name': project.name,
-            'project_path': project.folder.replace('\\', '/'),
-            'pid': os.getpid(),
-            'started': mine.get('started') or datetime.now().isoformat(),
-            'token': self._token,
-        })
-
-        self._writeRegistry(instances)
+        core.write_registry(path, instances)
         print("=" * 60)
-        print(f"AcroMCP - registered on port {port}")
+        print(f"AcroMCP - registered on port {entry['port']}")
         print("=" * 60)
 
     def _unregisterInstance(self):
         """Remove this TD instance from the shared registry."""
-        instances = self._readRegistry()
-        my_pid = os.getpid()
-        instances = [inst for inst in instances if inst.get('pid') != my_pid]
-        self._writeRegistry(instances)
+        path = core.registry_path()
+        core.write_registry(path, core.without_pid(core.read_registry(path), os.getpid()))
 
     def Destroy(self):
         """Called when component is destroyed - unregister from registry."""
@@ -301,34 +181,12 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
     # HTTP Router
     # -------------------------------------------------------------------------
 
-    def _checkAccess(self, request):
-        """
-        Return (status, message) to reject the request, or None to allow it.
-
-        The token is the real protection. The webserverDAT listens on every
-        network interface and a 'clientAddress' request header can overwrite
-        the address it reports, so the address and Host checks are defense in
-        depth. The Host check blocks DNS rebinding; the Origin check keeps web
-        pages out (the MCP server never sends one).
-        """
-        if not _isLoopbackClient(request.get('clientAddress', '')):
-            return 403, 'AcroMCP only accepts requests from this machine'
-        if not _isLoopbackHost(_header(request, 'Host')):
-            return 403, 'AcroMCP only accepts requests addressed to localhost'
-        if _header(request, 'Origin'):
-            return 403, 'AcroMCP does not accept requests from web pages'
-        scheme, _, token = _header(request, 'Authorization').partition(' ')
-        if (not self._token or scheme.lower() != 'bearer'
-                or not hmac.compare_digest(token.strip().encode(), self._token.encode())):
-            return 401, 'Missing or wrong AcroMCP token (it is in the instance registry)'
-        if request.get('method') == 'POST':
-            contentType = _header(request, 'Content-Type').split(';')[0].strip().lower()
-            if contentType != 'application/json':
-                return 415, 'POST bodies must be sent as Content-Type: application/json'
-        return None
-
     def onHTTPRequestWebServer(self, webServerDAT, request, response):
-        rejection = self._checkAccess(request)
+        if core is None:
+            return self._jsonResponse(response, 500, {
+                'error': 'AcroMCP is missing acromcp_core; see the component\'s script errors'})
+        # Rules and reasoning are in acromcp_core.check_access
+        rejection = core.check_access(request, self._token)
         if rejection:
             status, message = rejection
             if status == 401:
@@ -815,94 +673,10 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
     # Utility Helpers
     # -------------------------------------------------------------------------
 
-    def _getBounds(self, target):
-        """Get AABB bounding box for an operator including its docked ops."""
-        x = target.nodeX
-        y = target.nodeY
-        w = target.nodeWidth
-        h = target.nodeHeight
-
-        min_x, min_y = x, y
-        max_x, max_y = x + w, y + h
-
-        docked = []
-        for d in target.docked:
-            dx, dy = d.nodeX, d.nodeY
-            dw, dh = d.nodeWidth, d.nodeHeight
-            min_x = min(min_x, dx)
-            min_y = min(min_y, dy)
-            max_x = max(max_x, dx + dw)
-            max_y = max(max_y, dy + dh)
-            docked.append({
-                'name': d.name, 'path': d.path,
-                'x': dx, 'y': dy, 'width': dw, 'height': dh,
-            })
-
-        return {
-            'x': min_x, 'y': min_y,
-            'width': max_x - min_x, 'height': max_y - min_y,
-            'docked': docked,
-        }
-
-    def _getAllBounds(self, base):
-        """Get bounds for all direct children of a component."""
-        results = []
-        for child in base.findChildren(maxDepth=1):
-            b = self._getBounds(child)
-            b['name'] = child.name
-            b['path'] = child.path
-            results.append(b)
-        return results
-
-    def _checkOverlap(self, b1, b2):
-        """Test if two AABB bounding boxes overlap."""
-        if b1['x'] + b1['width'] <= b2['x']:
-            return False
-        if b2['x'] + b2['width'] <= b1['x']:
-            return False
-        if b1['y'] + b1['height'] <= b2['y']:
-            return False
-        if b2['y'] + b2['height'] <= b1['y']:
-            return False
-        return True
-
     def _findEmptyArea(self, base, w, h, start_x=0, start_y=0, margin=50):
         """Find a clear position in base that doesn't overlap existing children."""
-        all_bounds = self._getAllBounds(base)
-
-        if not all_bounds:
-            return [start_x, start_y]
-
-        # generate candidate positions: start pos + offset from each child
-        candidates = [(start_x, start_y)]
-        for b in all_bounds:
-            # to the right of this child
-            candidates.append((b['x'] + b['width'] + margin, b['y']))
-            # below this child
-            candidates.append((b['x'], b['y'] + b['height'] + margin))
-
-        # sort by distance from start position
-        candidates.sort(key=lambda c: (c[0] - start_x)**2 + (c[1] - start_y)**2)
-
-        for cx, cy in candidates:
-            test = {'x': cx, 'y': cy, 'width': w, 'height': h}
-            # add margin to existing bounds for overlap test
-            overlaps = False
-            for b in all_bounds:
-                padded = {
-                    'x': b['x'] - margin, 'y': b['y'] - margin,
-                    'width': b['width'] + margin * 2,
-                    'height': b['height'] + margin * 2,
-                }
-                if self._checkOverlap(test, padded):
-                    overlaps = True
-                    break
-            if not overlaps:
-                return [cx, cy]
-
-        # fallback: place far to the right of rightmost child
-        max_right = max(b['x'] + b['width'] for b in all_bounds)
-        return [max_right + margin, start_y]
+        all_bounds = core.get_all_bounds(base.findChildren(maxDepth=1))
+        return core.find_empty_area(all_bounds, w, h, start_x, start_y, margin)
 
     # -------------------------------------------------------------------------
     # Utility Route Handlers
@@ -921,7 +695,7 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
                 'error': f'Operator not found: {path}'
             })
 
-        bounds = self._getBounds(target)
+        bounds = core.get_bounds(target)
         return self._jsonResponse(response, 200, {
             'path': target.path,
             'name': target.name,
