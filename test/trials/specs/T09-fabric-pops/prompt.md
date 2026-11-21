@@ -1,0 +1,1 @@
+In {{root}}, build a fabric simulation with POPs: a sheet of cloth pinned along its top edge, hanging under gravity and blowing in a gusty wind. Render it with some lighting so I can see it in a TOP. Make it look good; I'll look at the result myself afterwards.

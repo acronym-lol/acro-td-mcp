@@ -43,6 +43,19 @@ export class TD {
     await this.post(`${statements}\npass`);
   }
 
+  /**
+   * Load a self-contained Python file into a fresh namespace that has TD's names,
+   * then evaluate `call` there and return its value. Unlike exec(), the file's
+   * functions can see each other and its imports.
+   */
+  async call<T = unknown>(source: string, call: string, filename = "<test>"): Promise<T> {
+    const lit = (s: string) => JSON.stringify(s);
+    return this.eval<T>(
+      `(lambda g: (exec('from td import *', g), exec(compile(${lit(source)}, ${lit(filename)}, 'exec'), g), ` +
+      `eval(${lit(call)}, g))[2])({'__name__': '__acro_test__'})`
+    );
+  }
+
   async frame(): Promise<number> {
     return this.eval<number>("absTime.frame");
   }

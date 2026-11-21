@@ -73,6 +73,15 @@ callback and a broken shader as clean.
 - **`localaddress`** exists from 2025.33060 on (present on 2025.33070, absent on 2025.32820). It's a string menu of
   the machine's addresses that defaults to `''` (all interfaces), and `127.0.0.1` is one of the values.
 
+## Layout
+
+- **Moving an operator by script leaves its docked operators behind.** Setting a GLSL TOP's `nodeX`/`nodeY` (or
+  `nodeCenterX`) moved only the TOP: its `_pixel`, `_compute` and `_info` DATs stayed where they were, still docked.
+  Dragging in the network editor moves them together; scripts don't. In the baseline trials, the agent that built
+  the T09 cloth left ten docked DATs 400 to 1,450 units from their hosts this way.
+
+**For Phase 3:** layout code must move each host's `docked` operators by the same offset as the host.
+
 ## Timing
 
 - `run(code, delayFrames=N)` runs N-1 frames later by `absTime.frame`: the frame that schedules it counts as one.

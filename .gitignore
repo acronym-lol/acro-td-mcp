@@ -13,6 +13,10 @@ __pycache__/
 # Logs
 *.log
 
+# Raw test output (summaries are committed in test/trials/RESULTS.md and test/bench/baseline.json)
+test/trials/results/
+test/bench/results/
+
 # Local secrets
 .env
 .env.*

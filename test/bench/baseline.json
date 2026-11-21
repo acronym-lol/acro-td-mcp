@@ -1,0 +1,117 @@
+{
+  "label": "phase0",
+  "date": "2026-11-20T23:36:02.240Z",
+  "commit": "7b23d91",
+  "tdBuild": "2025.32820",
+  "fps": 60,
+  "bundleBytes": 1780067,
+  "toolsListBytes": 10003,
+  "startupMs": 86.4,
+  "tools": {
+    "td_health": {
+      "medianMs": 16.68,
+      "p95Ms": 17.55,
+      "replyBytes": 180,
+      "errors": 0
+    },
+    "td_execute": {
+      "medianMs": 16.65,
+      "p95Ms": 16.88,
+      "replyBytes": 157,
+      "errors": 0
+    },
+    "td_op": {
+      "medianMs": 16.67,
+      "p95Ms": 17.08,
+      "replyBytes": 188,
+      "errors": 0
+    },
+    "td_children": {
+      "medianMs": 16.69,
+      "p95Ms": 17.49,
+      "replyBytes": 359,
+      "errors": 0
+    },
+    "td_get_par": {
+      "medianMs": 16.69,
+      "p95Ms": 17.55,
+      "replyBytes": 165,
+      "errors": 0
+    },
+    "td_set_par": {
+      "medianMs": 16.68,
+      "p95Ms": 17.82,
+      "replyBytes": 89,
+      "errors": 0
+    },
+    "td_errors": {
+      "medianMs": 16.67,
+      "p95Ms": 16.82,
+      "replyBytes": 94,
+      "errors": 0
+    },
+    "td_layout": {
+      "medianMs": 16.67,
+      "p95Ms": 17.05,
+      "replyBytes": 521,
+      "errors": 0
+    },
+    "td_bounds": {
+      "medianMs": 16.67,
+      "p95Ms": 16.98,
+      "replyBytes": 204,
+      "errors": 0
+    },
+    "td_find_empty": {
+      "medianMs": 16.69,
+      "p95Ms": 17.1,
+      "replyBytes": 114,
+      "errors": 0
+    },
+    "td_top_preview": {
+      "medianMs": 18.14,
+      "p95Ms": 34.26,
+      "replyBytes": 241,
+      "errors": 0
+    },
+    "td_guide": {
+      "medianMs": 0.3,
+      "p95Ms": 0.8,
+      "replyBytes": 17327,
+      "errors": 0
+    }
+  },
+  "frames": {
+    "idle": {
+      "msec": {
+        "median": 3.732,
+        "p95": 4.934,
+        "max": 6.497
+      },
+      "cpumsec": {
+        "median": 3.732,
+        "p95": 4.934,
+        "max": 6.497
+      }
+    },
+    "burst": {
+      "frames": 101,
+      "msec": {
+        "median": 5.261,
+        "p95": 5.793,
+        "max": 6.267
+      },
+      "cpumsec": {
+        "median": 5.261,
+        "p95": 5.793,
+        "max": 6.267
+      }
+    }
+  },
+  "idle": {
+    "cooked": [
+      "/AcroMCP/webserver"
+    ],
+    "webserverMedianMs": 0.007
+  }
+}

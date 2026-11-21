@@ -1,0 +1,1 @@
+In {{root}}, build a 2D fluid simulation with TOPs: colourful dye that swirls and diffuses in a velocity field, like ink in water, stirred by something that moves on its own so it never settles. Make it look good; I'll look at the result myself afterwards.

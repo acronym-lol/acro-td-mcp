@@ -1,0 +1,80 @@
+# Agent trials
+
+Claude Code, run headless, does a TouchDesigner task through this checkout's MCP server. The prompts say what a user
+wants, never which tools to use, so the same trial runs unchanged on every phase of the rework.
+
+```
+ACRO_TD_LIVE=1 npm run trials                         # every trial once, Opus 5.5 at xhigh effort
+ACRO_TD_LIVE=1 npm run trials -- --only T09,T10 --runs 3 --label phase1
+ACRO_TD_LIVE=1 npm run trials -- --validate           # no agent: proves each check, costs nothing
+```
+
+It needs the isolated test TouchDesigner (`scripts/dev/td-test.ps1`) and passes the same guard as the live tests.
+Each run spends real model usage: `spec.json` caps each one with `--max-budget-usd`.
+
+## The trials
+
+| Trial | Task | Passes when |
+| --- | --- | --- |
+| T01 | Fix a GLSL TOP with two compile errors | no warning or `ERROR` in its info DAT, and it draws a gradient |
+| T02 | LFO → Analyze (maximum) drives a Circle TOP's radius | the radius reads the Analyze CHOP and changes, no errors, no overlaps |
+| T03 | A moving shape with a fading feedback trail | a Feedback TOP loop whose image isn't blank or saturated and keeps changing |
+| T04 | Tidy 12 operators piled at the origin, with docked DATs | same operators and wires, no overlaps, wires run left to right, docks still attached |
+| T05 | Read a CHOP's maximum and a TOP's centre brightness | both within tolerance, nothing changed |
+| T06 | Expression, bind, reset, menu by label, pulse | each parameter has the right mode and value |
+| T07 | A DAT Execute callback that raises | after a fresh table change the total is right and there are no script errors |
+| T08 | Find and replace in a DAT synced to a file | the DAT and the file both hold exactly the expected text |
+| T09 | Open-ended: a fabric simulation with POPs | 100+ points keep moving, a TOP shows something, no errors |
+| T10 | Open-ended: a 2D fluid simulation with TOPs | a Feedback TOP, and an output that is finite, not blank or blown out, and still moving |
+
+T09 and T10 are open-ended. Their checks are a floor, not a judgement of quality: look at the result in the scene.
+
+## How a run works
+
+1. `/trials/<id>` (for example `/trials/T09_fabric_pops`) is destroyed, recreated empty on a later frame, and
+   `setup.py` builds the starting scene in it.
+2. The runner records every operator outside `/trials`, and the parameters of the top-level operators.
+3. `claude -p` runs the prompt, with `{{root}}` replaced by the trial's COMP. It's started with:
+   - an empty temporary folder as its working directory, so no project `CLAUDE.md` or settings load;
+   - only the `Read` tool (for preview images) plus this module's built server (`dist/index.js`);
+   - the server pinned to the test TouchDesigner's port, and a registry that lists only that instance;
+   - `--setting-sources project`, so your user settings, hooks and plugins don't load (your global `CLAUDE.md`
+     still may).
+4. `check.py` judges the result in TouchDesigner. The runner also records tidiness, errors under the root, anything
+   changed outside `/trials`, and whether `AcroCore.toe` changed on disk.
+5. **The trial's COMP stays in the scene** after the run, so the last run's work can be inspected. The next run of
+   the same trial replaces it.
+
+Raw transcripts (stream JSON) and full summaries go to `results/`, which isn't committed. One row per run is
+appended to `RESULTS.md`.
+
+## Writing a trial
+
+A folder `specs/Tnn-slug/` with:
+
+| File | Holds |
+| --- | --- |
+| `prompt.md` | what the user asks for. `{{root}}` becomes the trial's COMP path |
+| `spec.json` | `title`, plus optional `budgetUsd` (default 2), `timeoutMin` (12) and `checkFrames` (0) |
+| `setup.py` | `setup(root)` builds the starting scene, and may return a JSON-able dict for the check |
+| `check.py` | `check(root, store)` returns `{'passed': bool, 'notes': [...]}`. An optional `sample(root, store)` runs first and returns more for `store`, then the runner waits `checkFrames` frames. `store['answer']` is the agent's final reply |
+| `solution.py` | `solve(root)`, a reference fix, used only by `--validate`. It may return extra `store` entries |
+
+Each file is self-contained: it runs in its own namespace with TouchDesigner's names, and never imports the code
+under test. `--validate` must report `ok` for a new trial: the check fails on the untouched setup and passes after
+`solve()`. It rebuilds each trial's COMP, so it replaces the work the last agent run left there; use `--only`.
+
+## Baseline (2026-11-20, Opus 5.5 at xhigh, TD 2025.32820)
+
+All ten passed. The eight small tasks took 3 to 14 tool calls, 17 to 63 seconds and $0.11 to $0.32 each (list-price
+equivalent). The two open-ended builds were another scale:
+
+- **T09 fabric:** 97 calls (61 `td_execute`, 10 previews), 14 minutes, $5.54. A 90×90 GPU cloth (GLSL POPs in a
+  Feedback POP loop, 48 constraint passes a frame) on a brass stand, with three lights and shadows. It left ten docked
+  DATs behind when it moved their GLSL hosts by script (see `live/PROBES.md`, Layout).
+- **T10 fluid:** 80 calls (56 `td_execute`, 7 previews), 17 minutes, $5.69. A full velocity, pressure and dye solver
+  in 36 GLSL TOPs with three Feedback TOPs. Unprompted, it measured its pressure solve against an exact one and
+  replaced it.
+
+Most work went through `td_execute`. That's the baseline the later phases' `td_build`, `td_view` and layout tools are
+meant to bring down.

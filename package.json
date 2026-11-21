@@ -15,7 +15,9 @@
     "typecheck": "tsc --noEmit -p .",
     "test": "node --test \"test/unit/**/*.test.ts\"",
     "test:py": "python -m unittest discover -s test/py -t test/py",
-    "test:live": "node --test --test-concurrency=1 \"test/live/**/*.test.ts\""
+    "test:live": "node --test --test-concurrency=1 \"test/live/**/*.test.ts\"",
+    "bench": "node test/bench/bench.ts",
+    "trials": "node test/trials/run.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
