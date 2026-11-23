@@ -2,14 +2,15 @@
  * Agent trials: Claude Code, headless, does a TouchDesigner task through this
  * checkout's MCP server, against the isolated test TouchDesigner only.
  *
- *   ACRO_TD_LIVE=1 node test/trials/run.ts [--only T01,T09] [--runs 3] [--label phase1]
+ *   ACRO_TD_LIVE=1 node test/trials/run.ts [--only T01,T09] [--runs 3] [--from 2] [--label phase1]
  *                                          [--model claude-opus-5-5] [--effort xhigh]
  *   ACRO_TD_LIVE=1 node test/trials/run.ts --validate   (no agent: proves each check.py)
  *
  * Each trial gets its own COMP, /trials/<id>. It's rebuilt before each run and
  * left in place afterwards, so the last run's work stays in the scene to look at.
- * Raw transcripts go to results/ (gitignored); one summary row per run is appended
- * to RESULTS.md.
+ * Raw transcripts go to results/ (gitignored), each with a .tox of the network the
+ * run left; one summary row per run is appended to RESULTS.md. --from picks the
+ * first run number, to finish a set that TouchDesigner didn't survive.
  */
 
 import { spawn, execFileSync } from "node:child_process";
@@ -33,6 +34,7 @@ const { values: opts } = parseArgs({
   options: {
     only: { type: "string" },
     runs: { type: "string", default: "1" },
+    from: { type: "string", default: "1" },
     label: { type: "string", default: "dev" },
     model: { type: "string", default: "claude-opus-5-5" },
     // The user's own default (Opus at xhigh); pass --effort "" to use the CLI default
@@ -289,7 +291,12 @@ async function runOnce(td: TD, port: number, spec: Spec, index: number, run: num
   }
 
   const verdict = await judge(td, spec, root, { ...store, answer: t.finalText });
-  const tidy = await safeCall<Record<string, any>>(td, MEASURE, `tidy(${py(root)})`, "measure.py", {});
+  // The next run rebuilds the COMP, and a later crash loses the scene, so keep this run's network
+  const toxPath = logPath.replace(/\.jsonl$/, ".tox").replace(/\\/g, "/");
+  const saved = await safeCall<boolean>(td, `def save(path, tox):\n    op(path).save(tox)\n    return True\n`,
+    `save(${py(root)}, ${py(toxPath)})`, "save.py", false);
+  if (!saved) console.log(`    couldn't save the network to ${toxPath}`);
+  const tidy =await safeCall<Record<string, any>>(td, MEASURE, `tidy(${py(root)})`, "measure.py", {});
   const problems = await safeCall<Record<string, string>>(td, MEASURE, `problems(${py(root)})`, "measure.py", {});
   const leakage = await safeCall<Record<string, any> | null>(td, MEASURE, "leakage()", "measure.py", null);
   let toeUnchanged = true;
@@ -353,7 +360,7 @@ if (opts.validate) {
 
 const runs = Number(opts.runs);
 for (const spec of specs) {
-  for (let run = 1; run <= runs; run++) {
+  for (let run = Number(opts.from); run <= runs; run++) {
     const { aborted } = await runOnce(td, port, spec, allSpecs.indexOf(spec.id), run, meta);
     if (aborted) process.exit(2);
   }

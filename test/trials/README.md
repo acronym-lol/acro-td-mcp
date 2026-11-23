@@ -47,10 +47,15 @@ T11 and T12 filter a fixed input, loaded fresh beside the trial each run: `fluid
 4. `check.py` judges the result in TouchDesigner. The runner also records tidiness, errors under the root, anything
    changed outside `/trials`, and whether `AcroCore.toe` changed on disk.
 5. **The trial's COMP stays in the scene** after the run, so the last run's work can be inspected. The next run of
-   the same trial replaces it.
+   the same trial replaces it, so the runner also saves it as a `.tox` beside the run's transcript.
 
-Raw transcripts (stream JSON) and full summaries go to `results/`, which isn't committed. One row per run is
-appended to `RESULTS.md`.
+Raw transcripts (stream JSON), each run's `.tox` and full summaries go to `results/`, which isn't committed. One row
+per run is appended to `RESULTS.md`.
+
+**If TouchDesigner dies during a run**, the runner stops without writing a row. Record that run in `RESULTS.md` by
+hand as a fail, restart the test TouchDesigner, and finish the set with `--from`, for example
+`--only T11 --runs 3 --from 3`. A GPU timeout shows as a "Vulkan Device Error" dialog: TouchDesigner stops answering
+but still looks alive to Windows, and pressing OK leaves it hung, so end the process (it's never saved anyway).
 
 ## Writing a trial
 
