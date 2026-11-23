@@ -64,13 +64,24 @@ export class TD {
     return this.eval<number>("project.cookRate");
   }
 
-  /** Wait until TouchDesigner has drawn at least `frames` more frames. */
+  /**
+   * Wait until TouchDesigner has drawn at least `frames` more frames, counted on the UI
+   * clock (/ui). It's the only clock that keeps going while the timeline is paused:
+   * absTime stops too. Its frame loops (1 to 600 on 2025.32820), so wraps are added back.
+   */
   async waitFrames(frames: number, timeoutMs = 20000): Promise<void> {
-    const start = await this.frame();
+    const [first, last, start] = await this.eval<[number, number, number]>(
+      "(lambda t: (int(t.start), int(t.end), int(t.frame)))(op('/ui').time)");
+    const span = last - first + 1;
     const deadline = Date.now() + timeoutMs;
-    while ((await this.frame()) < start + frames) {
+    let prev = start;
+    let counted = 0;
+    while (counted < frames) {
       if (Date.now() > deadline) throw new Error(`TouchDesigner didn't advance ${frames} frames in ${timeoutMs} ms`);
       await new Promise((r) => setTimeout(r, 20));
+      const now = await this.eval<number>("int(op('/ui').time.frame)");
+      counted += (now - prev + span) % span;
+      prev = now;
     }
   }
 

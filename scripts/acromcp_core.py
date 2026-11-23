@@ -323,3 +323,142 @@ def find_empty_area(all_bounds, w, h, start_x=0, start_y=0, margin=50):
     # Fallback: far to the right of the rightmost child
     max_right = max(b['x'] + b['width'] for b in all_bounds)
     return [max_right + margin, start_y]
+
+
+# -----------------------------------------------------------------------------
+# Follow: keep the network editor on what a write made or changed
+# -----------------------------------------------------------------------------
+
+# TouchDesigner's own networks. Operators made there are never followed.
+FOLLOW_SKIP = ('/local', '/sys', '/ui', '/perform')
+
+# Width of the network editor's parameter panel, in pixels. Measured on TD 2025.32820
+# at 100% UI scale: home() centres an operator this far left of the pane's centre.
+PARAM_PANEL_PX = 400
+
+# How long Follow waits after a write before touching the editor, as run(delayFrames=...).
+# run() counts the frame that schedules it, so 3 is two frames later.
+FOLLOW_DELAY_FRAMES = 3
+
+
+def follow_skipped(path, own_path):
+    """True for operators Follow ignores: TouchDesigner's own networks, and AcroMCP itself."""
+    for prefix in FOLLOW_SKIP + (own_path,):
+        if path == prefix or path.startswith(prefix.rstrip('/') + '/'):
+            return True
+    return False
+
+
+def scan_new(lookup, high, max_gap=256):
+    """
+    Objects made since `high`, the highest operator id seen so far.
+
+    TouchDesigner numbers operators in creation order and never reuses an id, so
+    lookup(id) above `high` finds exactly the new ones. An operator made and destroyed
+    in between leaves a gap, so the scan stops only after `max_gap` misses in a row.
+    Returns (found, new_high).
+    """
+    found, i, misses = [], high + 1, 0
+    while misses < max_gap:
+        obj = lookup(i)
+        if obj is None:
+            misses += 1
+        else:
+            found.append(obj)
+            high, misses = i, 0
+        i += 1
+    return found, high
+
+
+def follow_group(items):
+    """
+    Which network to show, from (parent_path, bounds) pairs in creation order.
+
+    The network holding most of the items wins; on a tie, the one used last.
+    Returns (parent_path, (x0, y0, x1, y1)) covering that network's items, or None.
+    """
+    if not items:
+        return None
+    counts, last = {}, {}
+    for i, (parent, _) in enumerate(items):
+        counts[parent] = counts.get(parent, 0) + 1
+        last[parent] = i
+    best = max(counts, key=lambda p: (counts[p], last[p]))
+    boxes = [b for p, b in items if p == best]
+    return best, (
+        min(b['x'] for b in boxes), min(b['y'] for b in boxes),
+        max(b['x'] + b['width'] for b in boxes), max(b['y'] + b['height'] for b in boxes),
+    )
+
+
+def follow_view(box, centre, zoom, pane_px, panel_px=0, entering=False, margin=0.1, min_zoom=0.05,
+                max_zoom=1.0):
+    """
+    Where to put a network editor so `box` (x0, y0, x1, y1, network units) is in view.
+
+    `centre` and `zoom` are the pane's x, y and zoom: x, y is the network point at the
+    pane's centre, and one unit is `zoom` pixels. `pane_px` is the pane's (width, height)
+    in pixels, and `panel_px` how much of its right side the parameter panel covers.
+
+    Returns the new (x, y, zoom), or None when the box is already in view and the pane
+    stays in the same network (`entering` False): then a zoom someone chose is left alone.
+    When it does move, it zooms out to fit and never in, and caps the zoom at `max_zoom`.
+    A fresh COMP opens at about 10x, and a pane can stay on a COMP that was destroyed and
+    made again at the same path, so without the cap Follow kept panning at 11x.
+    """
+    x0, y0, x1, y1 = box
+    w_px = max(1.0, pane_px[0] - panel_px)
+    h_px = max(1.0, pane_px[1])
+    usable = 1.0 - 2 * margin
+    if not entering:
+        vis_cx = centre[0] - panel_px / 2.0 / zoom
+        half_w = w_px * usable / 2.0 / zoom
+        half_h = h_px * usable / 2.0 / zoom
+        if (x0 >= vis_cx - half_w and x1 <= vis_cx + half_w
+                and y0 >= centre[1] - half_h and y1 <= centre[1] + half_h):
+            return None
+    fit = min(w_px * usable / max(1.0, x1 - x0), h_px * usable / max(1.0, y1 - y0))
+    new_zoom = max(min_zoom, min(zoom, fit, max_zoom))
+    return ((x0 + x1) / 2.0 + panel_px / 2.0 / new_zoom, (y0 + y1) / 2.0, new_zoom)
+
+
+def follow_frames(seconds, rate):
+    """How many frames a glide of `seconds` takes at `rate` frames a second. 0 means jump."""
+    try:
+        return max(0, int(round(float(seconds) * float(rate))))
+    except (TypeError, ValueError):
+        return 0
+
+
+def ease_out_cubic(t):
+    t = max(0.0, min(1.0, t))
+    return 1.0 - (1.0 - t) ** 3
+
+
+def follow_step(start, end, t):
+    """
+    The view (x, y, zoom) a fraction `t` of the way through a glide from `start` to `end`.
+
+    Eased out: fast at first, settling at the end. The zoom changes geometrically, so
+    each frame scales the view by the same factor. When the zoom changes, the centre moves
+    in step with the visible width (1 / zoom) instead of on its own: zoomed in, the scene
+    would otherwise sweep past faster than you can follow, and zoomed out it would crawl.
+    """
+    e = ease_out_cubic(t)
+    (x0, y0, z0), (x1, y1, z1) = start, end
+    z = z0 * (z1 / z0) ** e
+    if abs(z1 / z0 - 1.0) > 0.05:
+        s = (1.0 / z - 1.0 / z0) / (1.0 / z1 - 1.0 / z0)
+    else:
+        s = e
+    return (x0 + (x1 - x0) * s, y0 + (y1 - y0) * s, z)
+
+
+def view_moved(expected, actual, units=0.5, zoom_ratio=0.001):
+    """
+    True when the pane isn't where a glide last put it: someone panned or zoomed it,
+    or it changed network. `units` is network units, `zoom_ratio` a relative change.
+    """
+    (ex, ey, ez), (ax, ay, az) = expected, actual
+    return (abs(ax - ex) > units or abs(ay - ey) > units
+            or abs(az / ez - 1.0) > zoom_ratio)

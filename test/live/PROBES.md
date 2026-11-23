@@ -82,9 +82,42 @@ callback and a broken shader as clean.
 
 **For Phase 3:** layout code must move each host's `docked` operators by the same offset as the host.
 
+## Network editor (Follow)
+
+Probed on 2025.32820 with `scratchpad` scripts. The behaviour is covered by `follow.test.ts`.
+
+- **`op(id)` takes an operator id.** Ids are handed out in creation order and never reused, so the ids above
+  the highest one seen are exactly the new operators. A destroyed operator leaves a gap: six ids were missing
+  between the project's highest id and the next new operator.
+- **Finding the highest id is cheap.** `max(o.id for o in root.findChildren(includeUtility=True))` took 1.2 ms
+  over 6,130 operators. 64 `op(id)` lookups took 0.02 ms.
+- **`pane.x`, `pane.y` are the network point at the pane's centre.** Values set read back exactly, and setting
+  them leaves the zoom alone.
+- **`pane.home(zoom=False, op=X)` halves the zoom on every call** (0.806, then 0.403, then 0.202). It
+  centres X 200 px (divided by the zoom) left of the pane's centre, which is half the parameter panel's width.
+  Follow sets `x` and `y` itself instead.
+- **A new `pane.owner` takes effect a frame later, with that network's saved view.** `x`/`y` set in the same
+  script land in the old network's saved view instead. Follow changes the owner, then pans two frames later.
+- **A network can open at its saved zoom**, 9.4 in one case, and a fresh COMP at about 11. In the T11 run the
+  pane stayed on a COMP that was destroyed and remade at the same path, so it never changed network and kept
+  the 11× zoom. Follow caps the zoom at 1 whenever it moves the view.
+- **Follow waits two frames after a write before it touches the editor.** Embody had TD hang on editor work
+  (pane owner, selection) done in the same frame as the change, on 2025.32460 (their issue #57). Not seen
+  here, but the wait is cheap. `follow.test.ts` checks the pane is still untouched the frame after a write.
+
 ## Timing
 
 - `run(code, delayFrames=N)` runs N-1 frames later by `absTime.frame`: the frame that schedules it counts as one.
+- **Pausing the timeline stops every clock except `/ui`'s.** With the root paused, `absTime.frame`,
+  `root.time.frame`, `/sys` and even `op('/ui').time.absFrame` stood still. Only `op('/ui').time.frame` kept
+  counting, about 62 a second, and it loops from 1 to 600.
+- **So a delayed `run()` waits for play unless it's timed on `/ui`.** With the root paused, `delayFrames=2` on
+  the default clock and with `delayRef=op('/sys')` hadn't fired 1.5 s later; both fired as soon as play was
+  pressed. `delayRef=op('/ui')` fired at once. TDMCP found the same on 2025.33230. A paused timeline is how
+  TD usually sits while you edit, so Follow and the sandbox teardown use `/ui`, and `td.waitFrames` counts
+  `/ui` frames, adding back the wraps.
+- `td_panel_preview`'s delayed captures still use the default clock, so they should wait for play too (not
+  tested). `td_view` replaces it in Phase 2.
 
 ## Not probed
 

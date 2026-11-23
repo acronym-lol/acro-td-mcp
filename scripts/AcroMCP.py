@@ -87,6 +87,19 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         # reference to webserver dat
         self.webserverDat = ownerComp.op('webserver')
 
+        # Follow: the highest operator id seen, found on the first write; a count of
+        # shows, so a late pan can tell a newer one has come; and whether a pan into
+        # a new network is still waiting for the owner change to land
+        self._highId = None
+        self._followGen = 0
+        self._followEntering = False
+        # The glide under way, if any (see _followGlide)
+        self._followAnim = None
+        try:
+            self._ensureMcpPage()
+        except Exception:
+            print(traceback.format_exc())
+
         # route table: (method, path) -> handler
         self.routes = {
             ('GET', '/'):               self._handleHealth,
@@ -276,6 +289,7 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         stderr_capture = StringIO()
         old_stdout, old_stderr = sys.stdout, sys.stderr
 
+        following = self._followBegin()
         try:
             sys.stdout = stdout_capture
             sys.stderr = stderr_capture
@@ -320,6 +334,8 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         finally:
             sys.stdout = old_stdout
             sys.stderr = old_stderr
+            if following:
+                self._followEnd()
 
     def _handleOp(self, request, response):
         path = self._getQueryParam(request, 'path')
@@ -430,6 +446,8 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             })
 
         par.val = value
+        if self._followOn():
+            self._followLater([target])
         return self._jsonResponse(response, 200, {
             'ok': True,
             'name': par.name,
@@ -668,6 +686,167 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             })
         except Exception as e:
             return self._jsonResponse(response, 200, {'operators': []})
+
+    # -------------------------------------------------------------------------
+    # Follow: pan the network editor to what a write made or changed
+    # -------------------------------------------------------------------------
+
+    def _ensureMcpPage(self):
+        """The MCP custom page: the Follow toggle (on by default) and Follow Time. Idempotent."""
+        comp = self.ownerComp
+        if hasattr(comp.par, 'Follow') and hasattr(comp.par, 'Followtime'):
+            return
+        page = next((p for p in comp.customPages if p.name == 'MCP'), None) or comp.appendCustomPage('MCP')
+        if not hasattr(comp.par, 'Follow'):
+            follow = page.appendToggle('Follow', label='Follow')[0]
+            follow.default = True
+            follow.val = True
+            follow.help = ('Pan the first network editor to the operators an MCP write makes '
+                           'or changes, so you can watch the work.')
+        if not hasattr(comp.par, 'Followtime'):
+            seconds = page.appendFloat('Followtime', label='Follow Time')[0]
+            seconds.default = 0.5
+            seconds.val = 0.5
+            seconds.min = 0
+            seconds.clampMin = True
+            seconds.normMax = 2
+            seconds.enableExpr = 'me.par.Follow'
+            seconds.help = ('Seconds the network editor takes to glide to new work in the same network. '
+                            '0 jumps straight there. Work in another network is always a cut.')
+
+    def _followOn(self):
+        par = getattr(self.ownerComp.par, 'Follow', None)
+        return bool(par is not None and par.eval() and not ui.performMode)
+
+    def _followBegin(self):
+        """Before a write: catch up on operators made since, so only this write's are followed."""
+        if not self._followOn():
+            return False
+        try:
+            if self._highId is None:
+                # About 1 ms on a 6,000-operator project, once
+                self._highId = max(o.id for o in root.findChildren(includeUtility=True))
+            else:
+                _, self._highId = core.scan_new(op, self._highId)
+            return True
+        except Exception:
+            print(traceback.format_exc())
+            return False
+
+    def _followEnd(self):
+        """After a write: show the operators it made."""
+        try:
+            made, self._highId = core.scan_new(op, self._highId)
+            self._followLater(made)
+        except Exception:
+            print(traceback.format_exc())
+
+    def _followLater(self, ops_):
+        """Show these operators two frames from now, timed on the UI clock.
+
+        The wait keeps all editor work (pane owner, selection, view) out of the frame
+        that made the change: Embody had TD hang on that (their issue #57). The UI
+        clock (/ui) is the only one that keeps counting while the timeline is paused,
+        which is how TD usually sits while you edit; on the default clock, run() would
+        wait until play (see PROBES.md, Network editor)."""
+        ids = [o.id for o in ops_ if o is not None and o.valid]
+        if ids:
+            run('args[0]._followShow(args[1])', self, ids,
+                delayRef=op('/ui'), delayFrames=core.FOLLOW_DELAY_FRAMES)
+
+    def _followShow(self, ids):
+        try:
+            if not self._followOn():  # turned off, or perform mode, since the write
+                return
+            own = self.ownerComp.path
+            live = [o for o in (op(i) for i in ids)
+                    if o is not None and o.valid and o.parent() is not None
+                    and not core.follow_skipped(o.path, own)]
+            group = core.follow_group([(o.parent().path, core.get_bounds(o)) for o in live])
+            if group is None:
+                return
+            parentPath, box = group
+            network = op(parentPath)
+            pane = next((p for p in ui.panes if p.type == PaneType.NETWORKEDITOR), None)
+            if pane is None or network is None:
+                return
+            [o for o in live if o.parent().path == parentPath][-1].current = True
+            self._followGen += 1
+            if pane.owner == network and not self._followEntering:
+                self._followPan(pane, box, False)
+                return
+            # A new owner takes effect at the end of the frame, with that network's saved
+            # view: x/y set now would land in the old network's view. So pan after it has.
+            # A show that comes while that pan is still waiting replaces it. You can't glide
+            # between networks (each has its own coordinates), so this one is a cut.
+            if pane.owner != network:
+                self._followAnim = None
+                pane.owner = network
+            self._followEntering = True
+            run('args[0]._followEnter(args[1], args[2], args[3])', self, pane, box, self._followGen,
+                delayRef=op('/ui'), delayFrames=core.FOLLOW_DELAY_FRAMES)
+        except Exception:
+            print(traceback.format_exc())
+
+    def _followEnter(self, pane, box, gen):
+        if gen != self._followGen:  # a newer show has its own pan waiting
+            return
+        self._followEntering = False
+        self._followPan(pane, box, True)
+
+    def _followPan(self, pane, box, entering):
+        """Bring `box` into view: a cut when entering a network, else a glide of Follow Time."""
+        try:
+            bl, tr = pane.bottomLeft, pane.topRight
+            anim = self._followAnim
+            gliding = anim is not None and anim['pane'] == pane.id and not entering
+            # With a glide under way, judge from where it will end, not where it is now
+            x, y, zoom = anim['to'] if gliding else (pane.x, pane.y, pane.zoom)
+            view = core.follow_view(
+                box, (x, y), zoom, (tr.x - bl.x, tr.y - bl.y),
+                core.PARAM_PANEL_PX if pane.showParameters else 0, entering)
+            if not view:
+                return
+            frames = 0 if entering else core.follow_frames(self._followTime(), op('/ui').time.rate)
+            if frames <= 1:
+                self._followAnim = None
+                pane.x, pane.y, pane.zoom = view
+                return
+            now = (pane.x, pane.y, pane.zoom)
+            anim = {'pane': pane.id, 'from': now, 'to': view, 'frames': frames, 'last': now}
+            self._followAnim = anim
+            self._followGlide(anim, 1)
+        except Exception:
+            print(traceback.format_exc())
+
+    def _followTime(self):
+        par = getattr(self.ownerComp.par, 'Followtime', None)
+        return par.eval() if par is not None else 0
+
+    def _followGlide(self, anim, step):
+        """
+        One frame of a glide, then schedule the next on the UI clock. It stops when a newer
+        glide replaces it, Follow is turned off, or the pane isn't where the last step left
+        it: someone panned, zoomed or changed network, and Follow doesn't fight them.
+        """
+        if self._followAnim is not anim:
+            return
+        try:
+            pane = next((p for p in ui.panes if p.id == anim['pane']), None)
+            if (pane is None or not self._followOn()
+                    or core.view_moved(anim['last'], (pane.x, pane.y, pane.zoom))):
+                self._followAnim = None
+                return
+            pane.x, pane.y, pane.zoom = core.follow_step(anim['from'], anim['to'], step / anim['frames'])
+            anim['last'] = (pane.x, pane.y, pane.zoom)
+            if step >= anim['frames']:
+                self._followAnim = None
+                return
+            run('args[0]._followGlide(args[1], args[2])', self, anim, step + 1,
+                delayRef=op('/ui'), delayFrames=2)
+        except Exception:
+            self._followAnim = None
+            print(traceback.format_exc())
 
     # -------------------------------------------------------------------------
     # Utility Helpers

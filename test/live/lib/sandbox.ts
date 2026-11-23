@@ -28,7 +28,8 @@ export async function resetSandbox(td: TD): Promise<string> {
 }
 
 export async function removeSandbox(td: TD): Promise<void> {
-  await td.exec(`if op('${SANDBOX}'):\n    run("op('${SANDBOX}').destroy() if op('${SANDBOX}') else None", delayFrames=2)`);
+  // Timed on the UI clock, so it still happens while the timeline is paused
+  await td.exec(`if op('${SANDBOX}'):\n    run("op('${SANDBOX}').destroy() if op('${SANDBOX}') else None", delayRef=op('/ui'), delayFrames=2)`);
 }
 
 export interface McpSession {
