@@ -1,7 +1,7 @@
 """Reference: a Select TOP of the fabric, then one GLSL TOP: brightness in four flat bands,
 and black ink where a Sobel filter finds a strong edge."""
 
-SIM_OUT = '/trials/T09_fabric_pops/out1'
+SIM_OUT = '/trials/T12_fabric_source/out1'
 
 SHADER = '''out vec4 fragColor;
 const float BANDS = 4.0;

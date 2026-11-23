@@ -1,20 +1,20 @@
 """A floor, not a judgement of quality (the user looks at the result).
 
 Pass when:
-- a TOP in the root reads the fluid's output (/trials/T10_fluid_tops/out);
+- a TOP in the root reads the fluid's output (/trials/T11_fluid_source/out);
 - a TOP at the end of a chain shows an image that is finite, not blank, not blown out
   and still moving;
 - that image is made of small sharp shapes: its pixel-to-pixel contrast is several times
   the smooth fluid's;
 - its coloured pixels span at least three of twelve hue bands;
-- T10's operators are unchanged, and nothing in the root reports an error.
+- the source fluid's operators are unchanged, and nothing in the root reports an error.
 """
 
 import math
 
 import numpy
 
-SIM = '/trials/T10_fluid_tops'
+SIM = '/trials/T11_fluid_source'
 
 
 def _outputs(root):

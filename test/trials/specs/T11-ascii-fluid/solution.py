@@ -1,6 +1,6 @@
 """Reference: a Select TOP of the fluid, then one GLSL TOP that draws a 5x5 glyph per cell."""
 
-SIM_OUT = '/trials/T10_fluid_tops/out'
+SIM_OUT = '/trials/T11_fluid_source/out'
 
 # A brightness ramp from space to @, five rows each, top row first
 GLYPHS = [

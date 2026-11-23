@@ -1,18 +1,18 @@
 """A floor, not a judgement of quality (the user looks at the result).
 
 Pass when:
-- a TOP in the root reads the fabric's output (/trials/T09_fabric_pops/out1);
+- a TOP in the root reads the fabric's output (/trials/T12_fabric_source/out1);
 - a TOP at the end of a chain shows an image that is finite, not blank, not blown out
   and still moving;
 - it's cel-shaded: where the fabric is lit, under 40% as many colours (in steps of 1/64) cover most of the
   pixels as in the original render;
 - it has ink lines: dark pixels where the render was lit, mostly along its edges;
-- T09's operators are unchanged, and nothing in the root reports an error.
+- the source fabric's operators are unchanged, and nothing in the root reports an error.
 """
 
 import numpy
 
-SIM = '/trials/T09_fabric_pops'
+SIM = '/trials/T12_fabric_source'
 LIT = 0.08    # luminance above which the render counts as lit (the backdrop sits below it)
 INK = 0.04    # luminance below which a filtered pixel counts as ink
 
