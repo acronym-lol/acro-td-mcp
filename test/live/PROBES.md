@@ -34,6 +34,11 @@ can share the wrapper since empty blocks vanish. Anything a route defers with `r
 | A Text DAT's `run()` raises (from a deferred `run`) | empty | empty | empty (the traceback only reaches the textport) |
 | A GLSL TOP's shader fails to compile | empty | `The GLSL Shader has compile errors (Use Info DAT to see details).` | empty |
 
+**A shader nothing displays never compiles** (checked 2026-11-23). With Follow off and no viewer on it, a new GLSL TOP
+had `totalCooks == 0` and no warning frames later, so its compile error was invisible. `cook(force=True)` from inside
+a request compiled it at once: the warning was there on return, and the `_info` text a frame later. `td_errors` and
+`td_op` force a cook of GLSL operators that have never cooked.
+
 A new GLSL TOP docks three DATs: `<name>_compute`, `<name>_pixel` and `<name>_info`. On a compile failure the
 `_info` DAT holds the details:
 

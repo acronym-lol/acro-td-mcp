@@ -40,13 +40,25 @@ test("pickInstance falls back to the first instance", () => {
   assert.equal(pickInstance([a, b], "D:/elsewhere"), a);
 });
 
-test("pickInstance prefers the deepest project that contains the working directory",
-  { todo: "Phase 1: today the first registered containing project wins, so a subfolder of a worktree picks the main checkout's TD" },
-  () => {
-    const main = inst(54200, "C:/Software/acro-td-core");
-    const worktree = inst(54201, "C:/Software/acro-td-core/.claude/worktrees/mcp-rework");
-    assert.equal(pickInstance([main, worktree], "C:/Software/acro-td-core/.claude/worktrees/mcp-rework/modules/acro-td-mcp"), worktree);
-  });
+test("pickInstance prefers the deepest project that contains the working directory", () => {
+  const main = inst(54200, "C:/Software/acro-td-core");
+  const worktree = inst(54201, "C:/Software/acro-td-core/.claude/worktrees/mcp-rework");
+  const sub = "C:/Software/acro-td-core/.claude/worktrees/mcp-rework/modules/acro-td-mcp";
+  assert.equal(pickInstance([main, worktree], sub), worktree);
+  assert.equal(pickInstance([worktree, main], sub), worktree);
+  assert.equal(pickInstance([worktree, main], "C:/Software/acro-td-core/scripts"), main);
+});
+
+test("pickInstance picks the nearest project below the working directory", () => {
+  const deep = inst(54200, "C:/Work/a/b/c");
+  const near = inst(54201, "C:/Work/a");
+  assert.equal(pickInstance([deep, near], "C:/Work"), near);
+});
+
+test("normalizePath ignores a trailing slash", () => {
+  const main = inst(54200, "C:/Projects/A/");
+  assert.equal(pickInstance([main], "C:/Projects/A/sub"), main);
+});
 
 test("readRegistry handles a missing file, bad JSON and dead processes", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acro-registry-"));

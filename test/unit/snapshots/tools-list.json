@@ -1,14 +1,17 @@
 {
-  "instructions": "",
+  "instructions": "Tools for the running TouchDesigner (TD). td_guide has workflows and reference by topic; td_help has the official page for an operator or Python class.\nTraps:\n- Parameter names are the internal ones (resolutionw, not Resolution), and menus take the item name. td_op shows what's set; a wrong name gets the closest ones.\n- Check td_errors after building: a GLSL compile failure is only a warning on the TOP, and a failing Python callback is a script error. td_errors reports both, with the compile log.\n- run(..., delayFrames=N) waits for the timeline to play; add delayRef=op('/ui') to run while it's paused. td_health shows whether it's playing.\n- New operators land at 0,0: place them with td_layout or td_find_empty, and move docked DATs with their host.\nEach call that changes TD is one undo step there.",
   "tools": [
     {
       "name": "td_health",
       "title": "Health Check",
-      "description": "Check if TouchDesigner is running and get basic info (TD version, build, project name, OS).",
+      "description": "TouchDesigner's build, project, frame rate, and whether the timeline is playing.",
       "inputSchema": {
         "type": "object",
         "properties": {},
         "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "annotations": {
+        "readOnlyHint": true
       },
       "execution": {
         "taskSupport": "forbidden"
@@ -17,11 +20,14 @@
     {
       "name": "td_instances",
       "title": "List TD Instances",
-      "description": "List all running TouchDesigner instances with their ports and project info. Shows which instance is currently selected based on working directory.",
+      "description": "The running TouchDesigner instances, and which one this server talks to (picked by working directory).",
       "inputSchema": {
         "type": "object",
         "properties": {},
         "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "annotations": {
+        "readOnlyHint": true
       },
       "execution": {
         "taskSupport": "forbidden"
@@ -30,16 +36,16 @@
     {
       "name": "td_execute",
       "title": "Execute Python",
-      "description": "Execute Python code in TouchDesigner's Python environment. Has access to all TD modules (op, ui, etc.). Uses eval() for expressions, falls back to exec() for statements. Captures stdout and stderr. Use 'me' to reference the context operator specified by from_op.",
+      "description": "Run Python in TouchDesigner. A lone expression returns its value; for statements, the last line's value is returned if it's an expression, like a notebook cell. print() comes back as stdout, and an exception fails the call with its traceback. me is from_op, and relative op() paths and parent() resolve from it.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "code": {
             "type": "string",
-            "description": "Python code to execute in TouchDesigner"
+            "description": "Python code"
           },
           "from_op": {
-            "description": "Context operator path for 'me' reference (default: '/')",
+            "description": "Operator the code runs as (me); default '/'",
             "type": "string"
           }
         },
@@ -48,6 +54,10 @@
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
       },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
       "execution": {
         "taskSupport": "forbidden"
       }
@@ -55,23 +65,26 @@
     {
       "name": "td_op",
       "title": "Inspect Operator",
-      "description": "Get detailed info about a TouchDesigner operator including all parameters. Returns name, path, type, family, and full parameter data.",
+      "description": "An operator's type, wires, flags, size, problems, and the parameters changed from their defaults (expressions with their values). A component's custom parameters are always listed.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "path": {
             "type": "string",
-            "description": "Operator path (e.g., '/AcroCore/AcroMCP')"
+            "description": "Operator path"
           },
-          "extra": {
-            "description": "Extra attributes filter (default: '*' for all)",
-            "type": "string"
+          "all": {
+            "description": "List every parameter, not just changed ones",
+            "type": "boolean"
           }
         },
         "required": [
           "path"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "annotations": {
+        "readOnlyHint": true
       },
       "execution": {
         "taskSupport": "forbidden"
@@ -80,24 +93,27 @@
     {
       "name": "td_children",
       "title": "List Children",
-      "description": "List child operators at the specified path. Supports depth control and tag filtering for exploring the operator hierarchy.",
+      "description": "The operators under a path, to a depth, optionally only those with given tags.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "path": {
-            "description": "Parent operator path (default: '/')",
+            "description": "Parent path; default '/'",
             "type": "string"
           },
           "depth": {
-            "description": "Maximum search depth (default: 1)",
+            "description": "Levels to search; default 1",
             "type": "number"
           },
           "tags": {
-            "description": "Comma-separated tag filter (e.g., 'version_tracking')",
+            "description": "Comma-separated tags to match",
             "type": "string"
           }
         },
         "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "annotations": {
+        "readOnlyHint": true
       },
       "execution": {
         "taskSupport": "forbidden"
@@ -106,7 +122,7 @@
     {
       "name": "td_get_par",
       "title": "Get Parameter",
-      "description": "Read a single parameter's value and metadata from an operator. Returns name, value, default, type (style), label, and page.",
+      "description": "One parameter's value, default, style, label and page.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -125,6 +141,9 @@
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
       },
+      "annotations": {
+        "readOnlyHint": true
+      },
       "execution": {
         "taskSupport": "forbidden"
       }
@@ -132,7 +151,7 @@
     {
       "name": "td_set_par",
       "title": "Set Parameter",
-      "description": "Set a parameter value on an operator. Accepts string, number, or boolean values.",
+      "description": "Set one parameter to a constant value. A menu takes the item name.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -145,7 +164,7 @@
             "description": "Parameter name"
           },
           "value": {
-            "description": "New parameter value",
+            "description": "New value",
             "type": [
               "string",
               "number",
@@ -160,6 +179,11 @@
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
       },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
+      },
       "execution": {
         "taskSupport": "forbidden"
       }
@@ -167,19 +191,22 @@
     {
       "name": "td_top_preview",
       "title": "TOP Preview",
-      "description": "Save a TOP operator's current image to a temporary PNG file. Returns the file path and metadata (dimensions, type). Use the Read tool to view the saved image.",
+      "description": "Save a TOP's current image as a PNG and return its path; open it with Read to see it.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "path": {
             "type": "string",
-            "description": "TOP operator path"
+            "description": "TOP path"
           }
         },
         "required": [
           "path"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "annotations": {
+        "readOnlyHint": true
       },
       "execution": {
         "taskSupport": "forbidden"
@@ -188,19 +215,22 @@
     {
       "name": "td_panel_preview",
       "title": "Panel Preview",
-      "description": "Save a Panel COMP's visual output to a temporary PNG file. Uses an OP Viewer TOP to capture the panel contents. Returns the file path and metadata (dimensions, type). Use the Read tool to view the saved image.",
+      "description": "Capture how a panel COMP looks as a PNG and return its path; open it with Read to see it.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "path": {
             "type": "string",
-            "description": "COMP operator path"
+            "description": "Panel COMP path"
           }
         },
         "required": [
           "path"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "annotations": {
+        "readOnlyHint": true
       },
       "execution": {
         "taskSupport": "forbidden"
@@ -209,36 +239,36 @@
     {
       "name": "td_panel_click",
       "title": "Panel Click",
-      "description": "Simulate a mouse click on a Panel COMP at normalized coordinates (0-1). Use u=0, v=0 for bottom-left, u=1, v=1 for top-right. Supports single/double/triple clicks and left/middle/right buttons.",
+      "description": "Click a panel COMP at u,v (0 to 1, from its bottom-left).",
       "inputSchema": {
         "type": "object",
         "properties": {
           "path": {
             "type": "string",
-            "description": "Panel COMP operator path"
+            "description": "Panel COMP path"
           },
           "u": {
             "type": "number",
-            "description": "Horizontal coordinate (0-1, left to right)"
+            "description": "0 left to 1 right"
           },
           "v": {
             "type": "number",
-            "description": "Vertical coordinate (0-1, bottom to top)"
+            "description": "0 bottom to 1 top"
           },
           "clickCount": {
-            "description": "Number of clicks (1=single, 2=double, etc.) Default: 1",
+            "description": "Clicks; default 1",
             "type": "number"
           },
           "left": {
-            "description": "Use left mouse button (default: true)",
+            "description": "Left button; default true",
             "type": "boolean"
           },
           "middle": {
-            "description": "Use middle mouse button (default: false)",
+            "description": "Middle button",
             "type": "boolean"
           },
           "right": {
-            "description": "Use right mouse button (default: false)",
+            "description": "Right button",
             "type": "boolean"
           }
         },
@@ -249,6 +279,10 @@
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
       },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      },
       "execution": {
         "taskSupport": "forbidden"
       }
@@ -256,11 +290,14 @@
     {
       "name": "td_pane",
       "title": "Get Pane State",
-      "description": "Get the current network editor pane state including the network path, position (x, y), zoom level, and pane name. Returns null if no network editor pane is active.",
+      "description": "The current network editor's network, position and zoom.",
       "inputSchema": {
         "type": "object",
         "properties": {},
         "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "annotations": {
+        "readOnlyHint": true
       },
       "execution": {
         "taskSupport": "forbidden"
@@ -269,11 +306,14 @@
     {
       "name": "td_selection",
       "title": "Get Selection",
-      "description": "Get the currently selected operators in the network editor. Returns an array of operators with path, name, type, and family.",
+      "description": "The operators selected in the network editor.",
       "inputSchema": {
         "type": "object",
         "properties": {},
         "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "annotations": {
+        "readOnlyHint": true
       },
       "execution": {
         "taskSupport": "forbidden"
@@ -282,19 +322,22 @@
     {
       "name": "td_bounds",
       "title": "Get Bounds",
-      "description": "Get the bounding box of a TouchDesigner operator including its docked operators. Returns position (x, y), dimensions (width, height), and docked operator details.",
+      "description": "An operator's position and size in its network, with its docked operators.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "path": {
             "type": "string",
-            "description": "Operator path (e.g., '/AcroCore/AcroMCP')"
+            "description": "Operator path"
           }
         },
         "required": [
           "path"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "annotations": {
+        "readOnlyHint": true
       },
       "execution": {
         "taskSupport": "forbidden"
@@ -303,16 +346,19 @@
     {
       "name": "td_layout",
       "title": "Get Layout",
-      "description": "List all direct children of a component with their positions and dimensions, sorted by X then Y. Use this before creating new operators to understand the existing layout and avoid overlap.",
+      "description": "A component's children with positions and sizes, sorted by x. Check it before placing operators.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "path": {
-            "description": "Component path to inspect (default: '/')",
+            "description": "Component path; default '/'",
             "type": "string"
           }
         },
         "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "annotations": {
+        "readOnlyHint": true
       },
       "execution": {
         "taskSupport": "forbidden"
@@ -321,20 +367,23 @@
     {
       "name": "td_errors",
       "title": "Check Errors",
-      "description": "Get errors and warnings for an operator and optionally its children. Returns a list of operators that have errors or warnings, with details.",
+      "description": "Errors, warnings, Python script errors and shader compile errors at a path and below.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "path": {
-            "description": "Operator path to check (default: '/')",
+            "description": "Operator path; default '/'",
             "type": "string"
           },
           "recurse": {
-            "description": "Check children recursively (default: true)",
+            "description": "Include everything below; default true",
             "type": "boolean"
           }
         },
         "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "annotations": {
+        "readOnlyHint": true
       },
       "execution": {
         "taskSupport": "forbidden"
@@ -343,24 +392,24 @@
     {
       "name": "td_find_empty",
       "title": "Find Empty Area",
-      "description": "Find an empty position inside a component where new operators can be placed without overlapping existing ones. Returns x, y coordinates. Use this before creating operators to get a clear placement position.",
+      "description": "A clear spot in a component for new operators of a given size.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "path": {
             "type": "string",
-            "description": "Component path to search in"
+            "description": "Component path"
           },
           "w": {
-            "description": "Estimated width of new operator(s) in pixels (default: 300)",
+            "description": "Width; default 300",
             "type": "number"
           },
           "h": {
-            "description": "Estimated height of new operator(s) in pixels (default: 200)",
+            "description": "Height; default 200",
             "type": "number"
           },
           "margin": {
-            "description": "Minimum spacing between operators in pixels (default: 50)",
+            "description": "Gap to other operators; default 50",
             "type": "number"
           }
         },
@@ -369,6 +418,9 @@
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
       },
+      "annotations": {
+        "readOnlyHint": true
+      },
       "execution": {
         "taskSupport": "forbidden"
       }
@@ -376,12 +428,12 @@
     {
       "name": "td_guide",
       "title": "TD Guide",
-      "description": "Get curated TouchDesigner workflow guides and reference. Call with no topic for the main guide (MCP tools, workflows, conventions, API). Call with a topic for detailed reference: 'operators' (types, families), 'rendering' (cameras, lights, materials, instancing), 'glsl' (shaders, uniforms), 'patterns' (layout, debugging, feedback loops), 'pops' (GPU particles, Point Operators, POPs vs SOPs), 'networking' (OSC, MIDI, DMX, Serial, UDP/TCP, WebSockets, NDI), 'audio' (audio CHOPs, analysis, synthesis, mixing). Use td_help for official docs on specific operators/classes.",
+      "description": "TouchDesigner workflows and reference. No topic: the main guide. Topics: operators, rendering (cameras, lights, instancing), glsl, patterns (layout, debugging, feedback), pops (GPU particles), networking (OSC, MIDI, DMX, NDI...), audio.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "topic": {
-            "description": "Reference topic. Omit for main guide. Options: operators, rendering, glsl, patterns, pops, networking, audio",
+            "description": "Omit for the main guide",
             "type": "string",
             "enum": [
               "operators",
@@ -396,6 +448,9 @@
         },
         "$schema": "http://json-schema.org/draft-07/schema#"
       },
+      "annotations": {
+        "readOnlyHint": true
+      },
       "execution": {
         "taskSupport": "forbidden"
       }
@@ -403,19 +458,23 @@
     {
       "name": "td_help",
       "title": "TD Help Lookup",
-      "description": "Look up official TouchDesigner documentation. Query by operator name (e.g., 'Noise CHOP', 'Composite TOP'), Python class (e.g., 'NoiseCHOP Class'), or topic (e.g., 'GLSL TOP'). Returns the full documentation page with parameters and descriptions. Uses offline help when available, falls back to docs.derivative.ca for newer content (like POPs) or when offline help is unavailable.",
+      "description": "The official docs page for an operator ('Noise CHOP'), Python class ('NoiseCHOP Class') or topic. From the running TD's offline help, else docs.derivative.ca.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "query": {
             "type": "string",
-            "description": "Operator name, Python class name, or topic (e.g., 'Noise CHOP', 'NoiseCHOP Class', 'Render TOP')"
+            "description": "Operator, class or topic name"
           }
         },
         "required": [
           "query"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": true
       },
       "execution": {
         "taskSupport": "forbidden"

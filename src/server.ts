@@ -10,12 +10,29 @@ import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import type { AcroMCPClient, TDInstance } from "./client.ts";
 import { createHelp, type Help } from "./help.ts";
-import { json, text, fail } from "./reply.ts";
+import { ok, text, fail } from "./reply.ts";
 
 /** reference/ next to src/ or dist/, whichever this file was loaded from. */
 export const DEFAULT_REFERENCE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "reference");
 
 export const VALID_TOPICS = ["operators", "rendering", "glsl", "patterns", "pops", "networking", "audio"] as const;
+
+// AcroMCP-VERSION.json's version, put in by build.mjs; "dev" when running from src/
+declare const __ACRO_MCP_VERSION__: string | undefined;
+export const VERSION = typeof __ACRO_MCP_VERSION__ === "string" ? __ACRO_MCP_VERSION__ : "dev";
+
+/** What the model reads once, at connect: where to look things up, and the traps that cost the most calls. */
+export const INSTRUCTIONS = `Tools for the running TouchDesigner (TD). td_guide has workflows and reference by topic; td_help has the official page for an operator or Python class.
+Traps:
+- Parameter names are the internal ones (resolutionw, not Resolution), and menus take the item name. td_op shows what's set; a wrong name gets the closest ones.
+- Check td_errors after building: a GLSL compile failure is only a warning on the TOP, and a failing Python callback is a script error. td_errors reports both, with the compile log.
+- run(..., delayFrames=N) waits for the timeline to play; add delayRef=op('/ui') to run while it's paused. td_health shows whether it's playing.
+- New operators land at 0,0: place them with td_layout or td_find_empty, and move docked DATs with their host.
+Each call that changes TD is one undo step there.`;
+
+// Tool annotations. Hints only: clients may use them to decide what needs approval.
+const READS = { readOnlyHint: true } as const;
+const WRITES = { readOnlyHint: false, destructiveHint: false } as const;
 
 export interface ServerOptions {
   referenceDir?: string;
@@ -24,55 +41,35 @@ export interface ServerOptions {
 
 export function createServer(client: AcroMCPClient, options: ServerOptions = {}): McpServer {
   const referenceDir = options.referenceDir ?? DEFAULT_REFERENCE_DIR;
-  const help = options.help ?? createHelp();
+  const help = options.help ?? createHelp({ locate: async () => (await client.health()).samples_folder });
 
-  const server = new McpServer({
-    name: "acro-td-mcp",
-    version: "0.1.0",
-  });
-
-  // ---------------------------------------------------------------------------
-  // td_health
-  // ---------------------------------------------------------------------------
+  const server = new McpServer({ name: "acro-td-mcp", version: VERSION }, { instructions: INSTRUCTIONS });
 
   server.registerTool(
     "td_health",
     {
       title: "Health Check",
-      description:
-        "Check if TouchDesigner is running and get basic info " +
-        "(TD version, build, project name, OS).",
+      description: "TouchDesigner's build, project, frame rate, and whether the timeline is playing.",
       inputSchema: {},
+      annotations: READS,
     },
-    async () => {
-      const result = await client.health();
-      return json(result);
-    }
+    async () => ok(await client.health())
   );
-
-  // ---------------------------------------------------------------------------
-  // td_instances
-  // ---------------------------------------------------------------------------
 
   server.registerTool(
     "td_instances",
     {
       title: "List TD Instances",
-      description:
-        "List all running TouchDesigner instances with their ports and project info. " +
-        "Shows which instance is currently selected based on working directory.",
+      description: "The running TouchDesigner instances, and which one this server talks to (picked by working directory).",
       inputSchema: {},
+      annotations: READS,
     },
     async () => {
       const instances = client.getInstances();
       const selected = client.getSelectedInstance();
-      const cwd = client.workingDirectory;
-
       const result = {
-        cwd,
-        selected: selected
-          ? { port: selected.port, project_name: selected.project_name }
-          : null,
+        cwd: client.workingDirectory,
+        selected: selected ? { port: selected.port, project_name: selected.project_name } : null,
         instances: instances.map((inst: TDInstance) => ({
           port: inst.port,
           project_name: inst.project_name,
@@ -81,458 +78,242 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
           is_selected: selected?.pid === inst.pid,
         })),
       };
-
       if (instances.length === 0) {
         return text(
-          "No TouchDesigner instances registered.\n\n" +
-          "Make sure TouchDesigner is running with AcroMCP active.\n" +
-          JSON.stringify(result, null, 2)
+          "No TouchDesigner instances registered. Make sure TouchDesigner is running with AcroMCP active.\n" +
+          JSON.stringify(result)
         );
       }
-
-      return json(result);
+      return ok(result);
     }
   );
-
-  // ---------------------------------------------------------------------------
-  // td_execute
-  // ---------------------------------------------------------------------------
 
   server.registerTool(
     "td_execute",
     {
       title: "Execute Python",
       description:
-        "Execute Python code in TouchDesigner's Python environment. " +
-        "Has access to all TD modules (op, ui, etc.). " +
-        "Uses eval() for expressions, falls back to exec() for statements. " +
-        "Captures stdout and stderr. " +
-        "Use 'me' to reference the context operator specified by from_op.",
+        "Run Python in TouchDesigner. A lone expression returns its value; for statements, the last line's " +
+        "value is returned if it's an expression, like a notebook cell. print() comes back as stdout, and an " +
+        "exception fails the call with its traceback. me is from_op, and relative op() paths and parent() " +
+        "resolve from it.",
       inputSchema: {
-        code: z.string().describe("Python code to execute in TouchDesigner"),
-        from_op: z
-          .string()
-          .optional()
-          .describe("Context operator path for 'me' reference (default: '/')"),
+        code: z.string().describe("Python code"),
+        from_op: z.string().optional().describe("Operator the code runs as (me); default '/'"),
       },
+      annotations: { readOnlyHint: false, destructiveHint: true },
     },
-    async ({ code, from_op }) => {
-      const result = await client.execute(code, from_op);
-      return json(result);
-    }
+    async ({ code, from_op }) => ok(await client.execute(code, from_op))
   );
-
-  // ---------------------------------------------------------------------------
-  // td_op
-  // ---------------------------------------------------------------------------
 
   server.registerTool(
     "td_op",
     {
       title: "Inspect Operator",
       description:
-        "Get detailed info about a TouchDesigner operator including all " +
-        "parameters. Returns name, path, type, family, and full parameter data.",
+        "An operator's type, wires, flags, size, problems, and the parameters changed from their defaults " +
+        "(expressions with their values). A component's custom parameters are always listed.",
       inputSchema: {
-        path: z.string().describe("Operator path (e.g., '/AcroCore/AcroMCP')"),
-        extra: z
-          .string()
-          .optional()
-          .describe("Extra attributes filter (default: '*' for all)"),
+        path: z.string().describe("Operator path"),
+        all: z.boolean().optional().describe("List every parameter, not just changed ones"),
       },
+      annotations: READS,
     },
-    async ({ path, extra }) => {
-      const result = await client.getOp(path, extra);
-      return json(result);
-    }
+    async ({ path, all }) => ok(await client.getOp(path, all))
   );
-
-  // ---------------------------------------------------------------------------
-  // td_children
-  // ---------------------------------------------------------------------------
 
   server.registerTool(
     "td_children",
     {
       title: "List Children",
-      description:
-        "List child operators at the specified path. Supports depth " +
-        "control and tag filtering for exploring the operator hierarchy.",
+      description: "The operators under a path, to a depth, optionally only those with given tags.",
       inputSchema: {
-        path: z
-          .string()
-          .optional()
-          .describe("Parent operator path (default: '/')"),
-        depth: z
-          .number()
-          .optional()
-          .describe("Maximum search depth (default: 1)"),
-        tags: z
-          .string()
-          .optional()
-          .describe("Comma-separated tag filter (e.g., 'version_tracking')"),
+        path: z.string().optional().describe("Parent path; default '/'"),
+        depth: z.number().optional().describe("Levels to search; default 1"),
+        tags: z.string().optional().describe("Comma-separated tags to match"),
       },
+      annotations: READS,
     },
-    async ({ path, depth, tags }) => {
-      const result = await client.getChildren(path, depth, tags);
-      return json(result);
-    }
+    async ({ path, depth, tags }) => ok(await client.getChildren(path, depth, tags))
   );
-
-  // ---------------------------------------------------------------------------
-  // td_get_par
-  // ---------------------------------------------------------------------------
 
   server.registerTool(
     "td_get_par",
     {
       title: "Get Parameter",
-      description:
-        "Read a single parameter's value and metadata from an operator. " +
-        "Returns name, value, default, type (style), label, and page.",
+      description: "One parameter's value, default, style, label and page.",
       inputSchema: {
         path: z.string().describe("Operator path"),
         name: z.string().describe("Parameter name"),
       },
+      annotations: READS,
     },
-    async ({ path, name }) => {
-      const result = await client.getPar(path, name);
-      return json(result);
-    }
+    async ({ path, name }) => ok(await client.getPar(path, name))
   );
-
-  // ---------------------------------------------------------------------------
-  // td_set_par
-  // ---------------------------------------------------------------------------
 
   server.registerTool(
     "td_set_par",
     {
       title: "Set Parameter",
-      description:
-        "Set a parameter value on an operator. Accepts string, number, " +
-        "or boolean values.",
+      description: "Set one parameter to a constant value. A menu takes the item name.",
       inputSchema: {
         path: z.string().describe("Operator path"),
         name: z.string().describe("Parameter name"),
-        value: z
-          .union([z.string(), z.number(), z.boolean()])
-          .describe("New parameter value"),
+        value: z.union([z.string(), z.number(), z.boolean()]).describe("New value"),
       },
+      annotations: { ...WRITES, idempotentHint: true },
     },
-    async ({ path, name, value }) => {
-      const result = await client.setPar(path, name, value);
-      return json(result);
-    }
+    async ({ path, name, value }) => ok(await client.setPar(path, name, value))
   );
-
-  // ---------------------------------------------------------------------------
-  // td_top_preview
-  // ---------------------------------------------------------------------------
 
   server.registerTool(
     "td_top_preview",
     {
       title: "TOP Preview",
-      description:
-        "Save a TOP operator's current image to a temporary PNG file. " +
-        "Returns the file path and metadata (dimensions, type). " +
-        "Use the Read tool to view the saved image.",
-      inputSchema: {
-        path: z.string().describe("TOP operator path"),
-      },
+      description: "Save a TOP's current image as a PNG and return its path; open it with Read to see it.",
+      inputSchema: { path: z.string().describe("TOP path") },
+      annotations: READS,
     },
-    async ({ path }) => {
-      const result = await client.getTopPreview(path);
-      return json(result);
-    }
+    async ({ path }) => ok(await client.getTopPreview(path))
   );
-
-  // ---------------------------------------------------------------------------
-  // td_panel_preview
-  // ---------------------------------------------------------------------------
 
   server.registerTool(
     "td_panel_preview",
     {
       title: "Panel Preview",
-      description:
-        "Save a Panel COMP's visual output to a temporary PNG file. " +
-        "Uses an OP Viewer TOP to capture the panel contents. " +
-        "Returns the file path and metadata (dimensions, type). " +
-        "Use the Read tool to view the saved image.",
-      inputSchema: {
-        path: z.string().describe("COMP operator path"),
-      },
+      description: "Capture how a panel COMP looks as a PNG and return its path; open it with Read to see it.",
+      inputSchema: { path: z.string().describe("Panel COMP path") },
+      annotations: READS,
     },
-    async ({ path }) => {
-      const result = await client.getPanelPreview(path);
-      return json(result);
-    }
+    async ({ path }) => ok(await client.getPanelPreview(path))
   );
-
-  // ---------------------------------------------------------------------------
-  // td_panel_click
-  // ---------------------------------------------------------------------------
 
   server.registerTool(
     "td_panel_click",
     {
       title: "Panel Click",
-      description:
-        "Simulate a mouse click on a Panel COMP at normalized coordinates (0-1). " +
-        "Use u=0, v=0 for bottom-left, u=1, v=1 for top-right. " +
-        "Supports single/double/triple clicks and left/middle/right buttons.",
+      description: "Click a panel COMP at u,v (0 to 1, from its bottom-left).",
       inputSchema: {
-        path: z.string().describe("Panel COMP operator path"),
-        u: z.number().describe("Horizontal coordinate (0-1, left to right)"),
-        v: z.number().describe("Vertical coordinate (0-1, bottom to top)"),
-        clickCount: z
-          .number()
-          .optional()
-          .describe("Number of clicks (1=single, 2=double, etc.) Default: 1"),
-        left: z
-          .boolean()
-          .optional()
-          .describe("Use left mouse button (default: true)"),
-        middle: z
-          .boolean()
-          .optional()
-          .describe("Use middle mouse button (default: false)"),
-        right: z
-          .boolean()
-          .optional()
-          .describe("Use right mouse button (default: false)"),
+        path: z.string().describe("Panel COMP path"),
+        u: z.number().describe("0 left to 1 right"),
+        v: z.number().describe("0 bottom to 1 top"),
+        clickCount: z.number().optional().describe("Clicks; default 1"),
+        left: z.boolean().optional().describe("Left button; default true"),
+        middle: z.boolean().optional().describe("Middle button"),
+        right: z.boolean().optional().describe("Right button"),
       },
+      annotations: WRITES,
     },
-    async ({ path, u, v, clickCount, left, middle, right }) => {
-      const result = await client.panelClick(path, u, v, {
-        clickCount,
-        left,
-        middle,
-        right,
-      });
-      return json(result);
-    }
+    async ({ path, u, v, clickCount, left, middle, right }) =>
+      ok(await client.panelClick(path, u, v, { clickCount, left, middle, right }))
   );
-
-  // ---------------------------------------------------------------------------
-  // td_pane
-  // ---------------------------------------------------------------------------
 
   server.registerTool(
     "td_pane",
     {
       title: "Get Pane State",
-      description:
-        "Get the current network editor pane state including the network " +
-        "path, position (x, y), zoom level, and pane name. " +
-        "Returns null if no network editor pane is active.",
+      description: "The current network editor's network, position and zoom.",
       inputSchema: {},
+      annotations: READS,
     },
-    async () => {
-      const result = await client.getPane();
-      return json(result);
-    }
+    async () => ok(await client.getPane())
   );
-
-  // ---------------------------------------------------------------------------
-  // td_selection
-  // ---------------------------------------------------------------------------
 
   server.registerTool(
     "td_selection",
     {
       title: "Get Selection",
-      description:
-        "Get the currently selected operators in the network editor. " +
-        "Returns an array of operators with path, name, type, and family.",
+      description: "The operators selected in the network editor.",
       inputSchema: {},
+      annotations: READS,
     },
-    async () => {
-      const result = await client.getSelection();
-      return json(result);
-    }
+    async () => ok(await client.getSelection())
   );
-
-  // ---------------------------------------------------------------------------
-  // td_bounds
-  // ---------------------------------------------------------------------------
 
   server.registerTool(
     "td_bounds",
     {
       title: "Get Bounds",
-      description:
-        "Get the bounding box of a TouchDesigner operator including its " +
-        "docked operators. Returns position (x, y), dimensions (width, height), " +
-        "and docked operator details.",
-      inputSchema: {
-        path: z.string().describe("Operator path (e.g., '/AcroCore/AcroMCP')"),
-      },
+      description: "An operator's position and size in its network, with its docked operators.",
+      inputSchema: { path: z.string().describe("Operator path") },
+      annotations: READS,
     },
-    async ({ path }) => {
-      const result = await client.getBounds(path);
-      return json(result);
-    }
+    async ({ path }) => ok(await client.getBounds(path))
   );
-
-  // ---------------------------------------------------------------------------
-  // td_layout
-  // ---------------------------------------------------------------------------
 
   server.registerTool(
     "td_layout",
     {
       title: "Get Layout",
-      description:
-        "List all direct children of a component with their positions and " +
-        "dimensions, sorted by X then Y. Use this before creating new " +
-        "operators to understand the existing layout and avoid overlap.",
-      inputSchema: {
-        path: z
-          .string()
-          .optional()
-          .describe("Component path to inspect (default: '/')"),
-      },
+      description: "A component's children with positions and sizes, sorted by x. Check it before placing operators.",
+      inputSchema: { path: z.string().optional().describe("Component path; default '/'") },
+      annotations: READS,
     },
-    async ({ path }) => {
-      const result = await client.getLayout(path);
-      return json(result);
-    }
+    async ({ path }) => ok(await client.getLayout(path))
   );
-
-  // ---------------------------------------------------------------------------
-  // td_errors
-  // ---------------------------------------------------------------------------
 
   server.registerTool(
     "td_errors",
     {
       title: "Check Errors",
-      description:
-        "Get errors and warnings for an operator and optionally its children. " +
-        "Returns a list of operators that have errors or warnings, with details.",
+      description: "Errors, warnings, Python script errors and shader compile errors at a path and below.",
       inputSchema: {
-        path: z
-          .string()
-          .optional()
-          .describe("Operator path to check (default: '/')"),
-        recurse: z
-          .boolean()
-          .optional()
-          .describe("Check children recursively (default: true)"),
+        path: z.string().optional().describe("Operator path; default '/'"),
+        recurse: z.boolean().optional().describe("Include everything below; default true"),
       },
+      annotations: READS,
     },
-    async ({ path, recurse }) => {
-      const result = await client.getErrors(path, recurse);
-      return json(result);
-    }
+    async ({ path, recurse }) => ok(await client.getErrors(path, recurse))
   );
-
-  // ---------------------------------------------------------------------------
-  // td_find_empty
-  // ---------------------------------------------------------------------------
 
   server.registerTool(
     "td_find_empty",
     {
       title: "Find Empty Area",
-      description:
-        "Find an empty position inside a component where new operators can " +
-        "be placed without overlapping existing ones. Returns x, y coordinates. " +
-        "Use this before creating operators to get a clear placement position.",
+      description: "A clear spot in a component for new operators of a given size.",
       inputSchema: {
-        path: z.string().describe("Component path to search in"),
-        w: z
-          .number()
-          .optional()
-          .describe("Estimated width of new operator(s) in pixels (default: 300)"),
-        h: z
-          .number()
-          .optional()
-          .describe("Estimated height of new operator(s) in pixels (default: 200)"),
-        margin: z
-          .number()
-          .optional()
-          .describe("Minimum spacing between operators in pixels (default: 50)"),
+        path: z.string().describe("Component path"),
+        w: z.number().optional().describe("Width; default 300"),
+        h: z.number().optional().describe("Height; default 200"),
+        margin: z.number().optional().describe("Gap to other operators; default 50"),
       },
+      annotations: READS,
     },
-    async ({ path, w, h, margin }) => {
-      const result = await client.findEmpty(path, w, h, margin);
-      return json(result);
-    }
+    async ({ path, w, h, margin }) => ok(await client.findEmpty(path, w, h, margin))
   );
-
-  // ---------------------------------------------------------------------------
-  // td_guide
-  // ---------------------------------------------------------------------------
 
   server.registerTool(
     "td_guide",
     {
       title: "TD Guide",
       description:
-        "Get curated TouchDesigner workflow guides and reference. Call with no " +
-        "topic for the main guide (MCP tools, workflows, conventions, API). " +
-        "Call with a topic for detailed reference: 'operators' (types, families), " +
-        "'rendering' (cameras, lights, materials, instancing), 'glsl' (shaders, " +
-        "uniforms), 'patterns' (layout, debugging, feedback loops), 'pops' " +
-        "(GPU particles, Point Operators, POPs vs SOPs), 'networking' (OSC, MIDI, " +
-        "DMX, Serial, UDP/TCP, WebSockets, NDI), 'audio' (audio CHOPs, analysis, " +
-        "synthesis, mixing). Use td_help for official docs on specific operators/classes.",
-      inputSchema: {
-        topic: z
-          .enum(VALID_TOPICS)
-          .optional()
-          .describe(
-            "Reference topic. Omit for main guide. " +
-            "Options: operators, rendering, glsl, patterns, pops, networking, audio"
-          ),
-      },
+        "TouchDesigner workflows and reference. No topic: the main guide. Topics: operators, rendering " +
+        "(cameras, lights, instancing), glsl, patterns (layout, debugging, feedback), pops (GPU particles), " +
+        "networking (OSC, MIDI, DMX, NDI...), audio.",
+      inputSchema: { topic: z.enum(VALID_TOPICS).optional().describe("Omit for the main guide") },
+      annotations: READS,
     },
     async ({ topic }) => {
       const filename = topic ? `${topic}.md` : "guide.md";
-      const filepath = resolve(referenceDir, filename);
       try {
-        const content = readFileSync(filepath, "utf-8");
-        return text(content);
+        return text(readFileSync(resolve(referenceDir, filename), "utf-8"));
       } catch {
-        return fail(
-          `Error: Could not read reference file '${filename}'. ` +
-          `Valid topics: ${VALID_TOPICS.join(", ")}`
-        );
+        return fail(`Could not read reference file '${filename}'. Valid topics: ${VALID_TOPICS.join(", ")}`);
       }
     }
   );
-
-  // ---------------------------------------------------------------------------
-  // td_help
-  // ---------------------------------------------------------------------------
 
   server.registerTool(
     "td_help",
     {
       title: "TD Help Lookup",
       description:
-        "Look up official TouchDesigner documentation. " +
-        "Query by operator name (e.g., 'Noise CHOP', 'Composite TOP'), " +
-        "Python class (e.g., 'NoiseCHOP Class'), or topic (e.g., 'GLSL TOP'). " +
-        "Returns the full documentation page with parameters and descriptions. " +
-        "Uses offline help when available, falls back to docs.derivative.ca for " +
-        "newer content (like POPs) or when offline help is unavailable.",
-      inputSchema: {
-        query: z
-          .string()
-          .describe(
-            "Operator name, Python class name, or topic " +
-            "(e.g., 'Noise CHOP', 'NoiseCHOP Class', 'Render TOP')"
-          ),
-      },
+        "The official docs page for an operator ('Noise CHOP'), Python class ('NoiseCHOP Class') or topic. " +
+        "From the running TD's offline help, else docs.derivative.ca.",
+      inputSchema: { query: z.string().describe("Operator, class or topic name") },
+      annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    async ({ query }) => {
-      return text(await help.lookup(query));
-    }
+    async ({ query }) => text(await help.lookup(query))
   );
 
   return server;

@@ -76,10 +76,14 @@ function writeLicenses(metafile) {
   fs.writeFileSync(LICENSES, [INTRO, ...sorted].join("\n"));
 }
 
+// The server reports AcroMCP's version (src/server.ts reads it as __ACRO_MCP_VERSION__)
+const { version } = JSON.parse(fs.readFileSync(path.join(root, "AcroMCP-VERSION.json"), "utf-8"));
+
 const options = {
   absWorkingDir: root,
   entryPoints: ["src/index.ts"],
   bundle: true,
+  define: { __ACRO_MCP_VERSION__: JSON.stringify(version) },
   platform: "node",
   format: "esm",
   outfile: "dist/index.js",

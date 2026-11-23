@@ -44,6 +44,34 @@ def _loadCore():
 core = _loadCore()
 
 
+class ApiError(Exception):
+    """A request that can't be done: the router answers it with `status` and the message."""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+class _OpFrom:
+    """
+    td_execute's `op`: relative paths resolve from the call's `from_op`, as they would in
+    a script there. Anything else (absolute paths, ids, patterns, shortcuts such as
+    op.TDResources) goes to TouchDesigner's own `op`.
+    """
+
+    def __init__(self, context):
+        self._context = context
+
+    def __call__(self, *paths, **kwargs):
+        if (len(paths) == 1 and not kwargs and isinstance(paths[0], str)
+                and not paths[0].startswith('/')):
+            return self._context.op(paths[0])
+        return op(*paths, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(op, name)
+
+
 class AcroMCP(CallbacksExt, AcroVersionExt):
 
     """ TouchDesigner MCP bridge - HTTP API for external tools """
@@ -86,6 +114,10 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
 
         # reference to webserver dat
         self.webserverDat = ownerComp.op('webserver')
+        try:
+            self._listenLocally()
+        except Exception:
+            print(traceback.format_exc())
 
         # Follow: the highest operator id seen, found on the first write; a count of
         # shows, so a late pan can tell a newer one has come; and whether a pan into
@@ -171,6 +203,16 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         print(f"AcroMCP - registered on port {entry['port']}")
         print("=" * 60)
 
+    def _listenLocally(self):
+        """
+        Listen on 127.0.0.1 only, where the build allows it. AcroMCP runs any Python it's
+        sent, so nothing off this machine should even reach it; the access check still
+        refuses other addresses on builds without the parameter (before 2025.33060).
+        """
+        par = getattr(self.webserverDat.par, 'localaddress', None) if self.webserverDat else None
+        if par is not None and par.eval() != '127.0.0.1' and '127.0.0.1' in par.menuNames:
+            par.val = '127.0.0.1'
+
     def _unregisterInstance(self):
         """Remove this TD instance from the shared registry."""
         path = core.registry_path()
@@ -219,6 +261,8 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
                 })
                 result = handler(request, response)
                 return result
+            except ApiError as e:
+                return self._jsonResponse(response, e.status, {'error': str(e)})
             except Exception as e:
                 self.DoCallback('onError', {
                     'method': method,
@@ -256,17 +300,75 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         pars = request.get('pars', {})
         return pars.get(name, default)
 
+    def _op(self, path, what='path'):
+        """The operator at `path`, or an ApiError (400 if missing, 404 with likely names if not found)."""
+        if not path:
+            raise ApiError(400, f'Missing "{what}"')
+        target = op(path)
+        if target is not None:
+            return target
+        # Say where the path stops matching, and what's there instead
+        parts = [p for p in str(path).split('/') if p]
+        found, depth = root, 0
+        for part in parts:
+            child = found.op(part) if hasattr(found, 'op') else None
+            if child is None:
+                break
+            found, depth = child, depth + 1
+        message = f'Operator not found: {path}.'
+        if str(path).startswith('/') and depth < len(parts) and hasattr(found, 'children'):
+            names = [c.name for c in found.children]
+            alike = core.closest(parts[depth], names)
+            if alike:
+                message += f" {found.path} has {', '.join(alike)}."
+            elif names:
+                message += f' {found.path} has {len(names)} children; td_children lists them.'
+            else:
+                message += f' {found.path} is empty.'
+        raise ApiError(404, message)
+
+    def _par(self, target, name):
+        """The parameter `name` of `target`, or an ApiError naming the closest ones."""
+        if not name:
+            raise ApiError(400, 'Missing "name"')
+        par = getattr(target.par, name, None)
+        if par is not None:
+            return par
+        alike = core.closest(name, [p.name for p in target.pars()])
+        hint = f" Closest: {', '.join(alike)}." if alike else ''
+        raise ApiError(404, f'{target.path} ({target.OPType}) has no parameter "{name}".{hint} '
+                            'Names are the internal ones, e.g. resolutionw, not "Resolution".')
+
+    def _undoName(self, tool):
+        return f'AcroMCP: {tool}'
+
+    def _undoOn(self, body=None):
+        """Record writes as undo steps, unless the request says not to or undo is off in TD."""
+        if body is not None and body.get('undo') is False:
+            return False
+        return bool(ui.undo.globalState)
+
     # -------------------------------------------------------------------------
     # Handlers
     # -------------------------------------------------------------------------
 
     def _handleHealth(self, request, response):
+        step = absTime.stepSeconds
         return self._jsonResponse(response, 200, {
             'status': 'ok',
             'td_version': app.version,
             'td_build': app.build,
+            # The build the open project was last saved with; differs after an upgrade
+            'saved_build': project.saveBuild,
             'project': project.name,
             'osName': app.osName,
+            'fps_target': project.cookRate,
+            'fps_now': round(1.0 / step, 1) if step else None,
+            # A paused timeline stops feedback, simulations and delayed run() calls
+            'playing': bool(root.time.play),
+            'perform_mode': bool(ui.performMode),
+            'follow': self._followOn(),
+            'samples_folder': app.samplesFolder,
         })
 
     def _handleExec(self, request, response):
@@ -277,14 +379,17 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
                 'error': 'Missing "code" in request body'
             })
 
-        from_op = body.get('from_op', '/')
-        context = op(from_op)
-        if context is None:
-            return self._jsonResponse(response, 404, {
-                'error': f'Context operator not found: {from_op}'
-            })
+        context = self._op(body.get('from_op') or '/', 'from_op')
+        # One namespace for the whole run, so functions and comprehensions see the
+        # code's own names. me, op() and parent() work from from_op.
+        namespace = {
+            '__builtins__': __builtins__,
+            '__name__': '__td_execute__',
+            'me': context,
+            'op': _OpFrom(context),
+            'parent': context.parent,
+        }
 
-        # capture stdout/stderr
         stdout_capture = StringIO()
         stderr_capture = StringIO()
         old_stdout, old_stderr = sys.stdout, sys.stderr
@@ -293,86 +398,133 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         try:
             sys.stdout = stdout_capture
             sys.stderr = stderr_capture
-
-            # try eval first (expressions), fall back to exec (statements)
-            try:
-                result = eval(code)
-                return self._jsonResponse(response, 200, {
-                    'success': True,
-                    'result': TDJSON.serializeTDData(result),
-                    'type': type(result).__name__,
-                    'stdout': stdout_capture.getvalue(),
-                    'stderr': stderr_capture.getvalue(),
-                    'from_op': context.path,
-                })
-            except SyntaxError:
-                pass
-
-            # eval failed with SyntaxError, try exec
-            exec_globals = {'__builtins__': __builtins__, 'me': context}
-            exec_locals = {}
-            exec(code, exec_globals, exec_locals)
-            result = {k: str(v) for k, v in exec_locals.items()
-                      if not k.startswith('_')}
-            return self._jsonResponse(response, 200, {
-                'success': True,
-                'result': result if result else None,
-                'type': 'exec',
-                'stdout': stdout_capture.getvalue(),
-                'stderr': stderr_capture.getvalue(),
-                'from_op': context.path,
-            })
+            with core.undo_block(ui.undo, self._undoName('td_execute'), self._undoOn(body)):
+                kind, value = core.run_code(code, namespace)
+            reply = {}
+            if value is not None:
+                reply['result'] = self._serialize(value)
+                reply['type'] = type(value).__name__
+            elif kind == 'eval':
+                reply['result'] = None
         except Exception as e:
-            return self._jsonResponse(response, 400, {
+            reply = {
                 'success': False,
-                'error': str(e),
-                'traceback': traceback.format_exc(),
-                'stdout': stdout_capture.getvalue(),
-                'stderr': stderr_capture.getvalue(),
-                'from_op': from_op,
-            })
+                'error': f'{type(e).__name__}: {e}',
+                'traceback': core.user_traceback(e),
+            }
         finally:
             sys.stdout = old_stdout
             sys.stderr = old_stderr
             if following:
                 self._followEnd()
+        for name, captured in (('stdout', stdout_capture), ('stderr', stderr_capture)):
+            if captured.getvalue():
+                reply[name] = captured.getvalue()
+        return self._jsonResponse(response, 400 if reply.get('success') is False else 200, reply)
+
+    def _serialize(self, value):
+        """A td_execute result as JSON-ready data: TD objects by TDJSON, anything else as text."""
+        try:
+            return TDJSON.serializeTDData(value)
+        except Exception:
+            return repr(value)
 
     def _handleOp(self, request, response):
-        path = self._getQueryParam(request, 'path')
-        if not path:
-            return self._jsonResponse(response, 400, {
-                'error': 'Missing "path" query parameter'
-            })
+        target = self._op(self._getQueryParam(request, 'path'))
+        every = str(self._getQueryParam(request, 'all', 'false')).lower() == 'true'
+        return self._jsonResponse(response, 200, self._opSummary(target, every))
 
-        target = op(path)
-        if target is None:
-            return self._jsonResponse(response, 404, {
-                'error': f'Operator not found: {path}'
-            })
+    def _opSummary(self, o, every=False):
+        """
+        What td_op returns: wires, flags, size, problems, and the parameters that differ
+        from their defaults (all of them with `every`). A component's custom parameters
+        are always listed, since they are its interface.
+        """
+        d = {'path': o.path, 'type': o.OPType, 'family': o.family}
+        if o.comment:
+            d['comment'] = o.comment
+        inputs = [i.path for i in o.inputs if i is not None]
+        outputs = [i.path for i in o.outputs if i is not None]
+        if inputs:
+            d['inputs'] = inputs
+        if outputs:
+            d['outputs'] = outputs
+        flags = [f for f in ('bypass', 'lock', 'display', 'render', 'viewer') if getattr(o, f, False)]
+        if not o.expose:
+            flags.append('hidden')
+        if o.isCOMP and not o.allowCooking:
+            flags.append('cooking off')
+        if flags:
+            d['flags'] = flags
+        d['node'] = [o.nodeX, o.nodeY, o.nodeWidth, o.nodeHeight]
+        if o.dock is not None:
+            d['dock'] = o.dock.path
+        if o.docked:
+            d['docked'] = [x.name for x in o.docked]
+        d.update(self._familyInfo(o))
+        d.update(self._problems(o))
+        pars = {}
+        for p in o.pars():
+            if p.style in ('Pulse', 'Header') or not (every or p.isCustom or not p.isDefault):
+                continue
+            try:
+                pars[p.name] = core.par_summary(p)
+            except Exception as e:
+                pars[p.name] = f'<{type(e).__name__}: {e}>'
+        d['pars'] = pars
+        return d
 
-        extra = self._getQueryParam(request, 'extra', '*')
-        op_data = TDJSON.opToJSONOp(target, extraAttrs=extra)
+    def _familyInfo(self, o):
+        """A line of facts about an operator's output, by family."""
+        try:
+            if o.family == 'TOP':
+                return {'res': [o.width, o.height]}
+            if o.family == 'CHOP':
+                info = {'chans': o.numChans, 'samples': o.numSamples, 'rate': core.compact_value(o.rate)}
+                if o.numChans:
+                    info['names'] = [c.name for c in o.chans()[:8]]
+                return info
+            if o.family in ('SOP', 'POP'):
+                return {'points': o.numPoints, 'prims': o.numPrims}
+            if o.family == 'DAT':
+                if o.isTable:
+                    return {'rows': o.numRows, 'cols': o.numCols}
+                return {'chars': len(o.text)}
+            if o.family == 'COMP':
+                return {'children': len(o.children)}
+        except Exception:
+            pass
+        return {}
 
-        return self._jsonResponse(response, 200, {
-            'op': {
-                'name': target.name,
-                'path': target.path,
-                'type': target.OPType,
-                'family': target.family,
-                'params': op_data,
-            }
-        })
+    def _problems(self, o):
+        """An operator's errors, warnings and Python errors, plus a failed shader's compile errors."""
+        glsl = 'glsl' in o.OPType.lower()
+        if glsl and getattr(o, 'totalCooks', 1) == 0:
+            # Nothing views it yet, so it has never compiled: a compile error would stay
+            # hidden until something does. A forced cook compiles it now (PROBES.md, Errors).
+            try:
+                o.cook(force=True)
+            except Exception:
+                pass
+        out = {}
+        for key, text in (('errors', o.errors()), ('warnings', o.warnings()),
+                          ('script_errors', o.scriptErrors() if hasattr(o, 'scriptErrors') else '')):
+            lines = [line.strip() for line in (text or '').split('\n') if line.strip()]
+            if lines:
+                out[key] = lines
+        if glsl and any('compile' in w.lower() for w in out.get('warnings', [])):
+            info = next((x for x in o.docked if x.OPType == 'infoDAT'), None) or o.parent().op(o.name + '_info')
+            compile_errors = core.glsl_compile_errors(info.text if info is not None else '')
+            if compile_errors:
+                out['compile_errors'] = compile_errors
+        return out
 
     def _handleChildren(self, request, response):
         path = self._getQueryParam(request, 'path', '/')
         depth = int(self._getQueryParam(request, 'depth', '1'))
         tags_str = self._getQueryParam(request, 'tags')
 
-        target = op(path)
-        if target is None:
-            return self._jsonResponse(response, 404, {
-                'error': f'Operator not found: {path}'
-            })
+        target = self._op(path)
 
         kwargs = {'maxDepth': depth}
         if tags_str:
@@ -394,25 +546,8 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         })
 
     def _handleGetPar(self, request, response):
-        path = self._getQueryParam(request, 'path')
-        name = self._getQueryParam(request, 'name')
-        if not path or not name:
-            return self._jsonResponse(response, 400, {
-                'error': 'Missing "path" and/or "name" query parameters'
-            })
-
-        target = op(path)
-        if target is None:
-            return self._jsonResponse(response, 404, {
-                'error': f'Operator not found: {path}'
-            })
-
-        par = getattr(target.par, name, None)
-        if par is None:
-            return self._jsonResponse(response, 404, {
-                'error': f'Parameter not found: {name} on {path}'
-            })
-
+        target = self._op(self._getQueryParam(request, 'path'))
+        par = self._par(target, self._getQueryParam(request, 'name'))
         return self._jsonResponse(response, 200, {
             'name': par.name,
             'value': par.eval(),
@@ -424,28 +559,14 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
 
     def _handleSetPar(self, request, response):
         body = self._parseBody(request)
-        path = body.get('path')
-        name = body.get('name')
         value = body.get('value')
+        target = self._op(body.get('path'))
+        par = self._par(target, body.get('name'))
+        if value is None:
+            raise ApiError(400, 'Missing "value"')
 
-        if not path or not name or value is None:
-            return self._jsonResponse(response, 400, {
-                'error': 'Missing "path", "name", or "value" in request body'
-            })
-
-        target = op(path)
-        if target is None:
-            return self._jsonResponse(response, 404, {
-                'error': f'Operator not found: {path}'
-            })
-
-        par = getattr(target.par, name, None)
-        if par is None:
-            return self._jsonResponse(response, 404, {
-                'error': f'Parameter not found: {name} on {path}'
-            })
-
-        par.val = value
+        with core.undo_block(ui.undo, self._undoName('td_set_par'), self._undoOn(body)):
+            par.val = value
         if self._followOn():
             self._followLater([target])
         return self._jsonResponse(response, 200, {
@@ -461,11 +582,7 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
                 'error': 'Missing "path" query parameter'
             })
 
-        target = op(path)
-        if target is None:
-            return self._jsonResponse(response, 404, {
-                'error': f'Operator not found: {path}'
-            })
+        target = self._op(path)
 
         if target.family != 'TOP':
             return self._jsonResponse(response, 400, {
@@ -508,7 +625,7 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             self._panelOpViewer.par.resolutionw = target.width if hasattr(target, 'width') else 1920
             self._panelOpViewer.par.resolutionh = target.height if hasattr(target, 'height') else 1080
         # Schedule save with extra time for panel content to render
-        run('args[0]._savePanelCapture()', self, delayFrames=2)
+        run('args[0]._savePanelCapture()', self, delayRef=op('/ui'), delayFrames=2)
 
     def _savePanelCapture(self):
         """Save the captured image."""
@@ -523,7 +640,7 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
 
         # Don't clear state here - keep it for polling. State is cleared when next capture starts.
         # Schedule opviewer reset
-        run('args[0]._resetPanelOpViewer()', self, delayFrames=2)
+        run('args[0]._resetPanelOpViewer()', self, delayRef=op('/ui'), delayFrames=2)
 
     def _handlePanelCaptureStart(self, request, response):
         body = self._parseBody(request)
@@ -533,11 +650,7 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
                 'error': 'Missing "path" in request body'
             })
 
-        target = op(path)
-        if target is None:
-            return self._jsonResponse(response, 404, {
-                'error': f'Operator not found: {path}'
-            })
+        target = self._op(path)
 
         if target.family != 'COMP':
             return self._jsonResponse(response, 400, {
@@ -568,7 +681,7 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         self._panelOpViewer.par.opviewer = target.path
 
         # Schedule resolution set with extra time for panel to load
-        run('args[0]._setPanelResolution()', self, delayFrames=2)
+        run('args[0]._setPanelResolution()', self, delayRef=op('/ui'), delayFrames=2)
 
         return self._jsonResponse(response, 202, {
             'status': 'capturing',
@@ -611,11 +724,7 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
                 'error': 'Missing "u" and/or "v" coordinates in request body'
             })
 
-        target = op(path)
-        if target is None:
-            return self._jsonResponse(response, 404, {
-                'error': f'Operator not found: {path}'
-            })
+        target = self._op(path)
 
         if not hasattr(target, 'interactMouse'):
             return self._jsonResponse(response, 400, {
@@ -634,7 +743,8 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         right_click = click_count if right else 0
 
         try:
-            target.interactMouse(u, v, leftClick=left_click, middleClick=middle_click, rightClick=right_click)
+            with core.undo_block(ui.undo, self._undoName('td_panel_click'), self._undoOn(body)):
+                target.interactMouse(u, v, leftClick=left_click, middleClick=middle_click, rightClick=right_click)
             return self._jsonResponse(response, 200, {
                 'ok': True,
                 'path': target.path,
@@ -868,11 +978,7 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
                 'error': 'Missing "path" query parameter'
             })
 
-        target = op(path)
-        if target is None:
-            return self._jsonResponse(response, 404, {
-                'error': f'Operator not found: {path}'
-            })
+        target = self._op(path)
 
         bounds = core.get_bounds(target)
         return self._jsonResponse(response, 200, {
@@ -883,11 +989,7 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
 
     def _handleLayout(self, request, response):
         path = self._getQueryParam(request, 'path', '/')
-        target = op(path)
-        if target is None:
-            return self._jsonResponse(response, 404, {
-                'error': f'Operator not found: {path}'
-            })
+        target = self._op(path)
 
         children = []
         for child in target.findChildren(maxDepth=1):
@@ -915,39 +1017,23 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         recurse_str = self._getQueryParam(request, 'recurse', 'true')
         recurse = recurse_str.lower() != 'false'
 
-        target = op(path)
-        if target is None:
-            return self._jsonResponse(response, 404, {
-                'error': f'Operator not found: {path}'
-            })
-
-        errors_list = []
-
-        def collect(o):
-            err_str = o.errors()
-            warn_str = o.warnings()
-            errs = err_str.split('\n') if err_str else []
-            warns = warn_str.split('\n') if warn_str else []
-            errs = [e.strip() for e in errs if e.strip()]
-            warns = [w.strip() for w in warns if w.strip()]
-            if errs or warns:
-                errors_list.append({
-                    'path': o.path,
-                    'name': o.name,
-                    'type': o.OPType,
-                    'errors': errs,
-                    'warnings': warns,
-                })
-
-        collect(target)
+        target = self._op(path)
+        candidates = [target]
         if recurse and hasattr(target, 'findChildren'):
-            for child in target.findChildren():
-                collect(child)
+            # TouchDesigner's own networks (/sys, /ui, ...) only when asked for directly
+            inside_system = core.td_system_path(target.path)
+            candidates += [c for c in target.findChildren()
+                           if inside_system or not core.td_system_path(c.path)]
+        found = []
+        for o in candidates:
+            problems = self._problems(o)
+            if problems:
+                found.append(dict({'path': o.path, 'type': o.OPType}, **problems))
 
         return self._jsonResponse(response, 200, {
             'path': target.path,
-            'count': len(errors_list),
-            'errors': errors_list,
+            'count': len(found),
+            'errors': found,
         })
 
     def _handleFindEmpty(self, request, response):
@@ -956,11 +1042,7 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         h = int(self._getQueryParam(request, 'h', '200'))
         margin = int(self._getQueryParam(request, 'margin', '50'))
 
-        target = op(path)
-        if target is None:
-            return self._jsonResponse(response, 404, {
-                'error': f'Operator not found: {path}'
-            })
+        target = self._op(path)
 
         position = self._findEmptyArea(target, w, h, margin=margin)
 

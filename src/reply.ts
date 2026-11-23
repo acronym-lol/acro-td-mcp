@@ -13,9 +13,9 @@ export function text(value: string): ToolReply {
   return { content: [{ type: "text", text: value }] };
 }
 
-/** A JSON reply. */
-export function json(value: unknown): ToolReply {
-  return text(JSON.stringify(value, null, 2));
+/** A JSON reply, compact: indentation costs the model tokens and tells it nothing. */
+export function ok(value: unknown): ToolReply {
+  return text(JSON.stringify(value));
 }
 
 /** A reply the client shows as a failed tool call. */

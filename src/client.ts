@@ -57,41 +57,56 @@ export function readRegistry(registryPath: string = defaultRegistryPath()): TDIn
 }
 
 export function normalizePath(p: string): string {
-  return p.replace(/\\/g, "/").toLowerCase();
+  return p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 }
 
-/** The instance a server started in `cwdPath` should talk to, or null if none are running. */
+/**
+ * The instance a server started in `cwdPath` should talk to, or null if none are running.
+ *
+ * The project that holds the working directory wins, and of several the deepest: a git
+ * worktree inside the main checkout picks the worktree's TouchDesigner, not the main one.
+ * Failing that, the project nearest below it; failing that, the first one running.
+ */
 export function pickInstance(instances: TDInstance[], cwdPath: string): TDInstance | null {
   if (instances.length === 0) return null;
-
   const cwd = normalizePath(cwdPath);
+  const byLength = (a: TDInstance, b: TDInstance) =>
+    normalizePath(a.project_path).length - normalizePath(b.project_path).length;
 
-  // First try exact match
-  for (const inst of instances) {
-    if (normalizePath(inst.project_path) === cwd) {
-      return inst;
-    }
-  }
+  const holding = instances.filter((i) => {
+    const p = normalizePath(i.project_path);
+    return cwd === p || cwd.startsWith(p + "/");
+  });
+  if (holding.length) return [...holding].sort(byLength).at(-1)!;
 
-  // Then try if CWD is inside a project path
-  for (const inst of instances) {
-    const projectPath = normalizePath(inst.project_path);
-    if (cwd.startsWith(projectPath + "/") || cwd === projectPath) {
-      return inst;
-    }
-  }
+  const below = instances.filter((i) => normalizePath(i.project_path).startsWith(cwd + "/"));
+  if (below.length) return [...below].sort(byLength)[0];
 
-  // Finally try if a project path is inside CWD (less common but possible)
-  for (const inst of instances) {
-    const projectPath = normalizePath(inst.project_path);
-    if (projectPath.startsWith(cwd + "/")) {
-      return inst;
-    }
-  }
-
-  // No match, return first available
   return instances[0];
 }
+
+/** A request TouchDesigner refused or failed; the MCP server reports it as a failed tool call. */
+export class TdError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "TdError";
+    this.status = status;
+  }
+}
+
+/** The message for a failed request: the traceback (or error), then what ran before it printed. */
+export function describeFailure(status: number, body: unknown): string {
+  const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+  const parts = [str(b.traceback) || str(b.error) || `TouchDesigner answered HTTP ${status}`];
+  if (str(b.stdout)) parts.push(`Printed before the error:\n${str(b.stdout)}`);
+  if (str(b.stderr)) parts.push(`stderr:\n${str(b.stderr)}`);
+  return parts.join("\n\n");
+}
+
+/** How long a request may take before it fails (ACRO_TD_MCP_TIMEOUT_MS overrides). */
+export const DEFAULT_TIMEOUT_MS = 60_000;
 
 // --- Types ---
 
@@ -99,29 +114,37 @@ export interface HealthResult {
   status: string;
   td_version: string;
   td_build: string;
+  saved_build?: string;
   project: string;
   osName: string;
+  fps_target?: number;
+  fps_now?: number | null;
+  playing?: boolean;
+  perform_mode?: boolean;
+  follow?: boolean;
+  /** TouchDesigner's Samples folder; the offline help lives under it. */
+  samples_folder?: string;
 }
 
+/** A successful run; a failed one throws TdError with the traceback. */
 export interface ExecResult {
-  success: boolean;
+  /** The value of a lone expression, or of the last line when it's an expression. */
   result?: unknown;
   type?: string;
-  stdout: string;
-  stderr: string;
-  from_op: string;
-  error?: string;
-  traceback?: string;
+  stdout?: string;
+  stderr?: string;
 }
 
 export interface OpInfo {
-  op: {
-    name: string;
-    path: string;
-    type: string;
-    family: string;
-    params: Record<string, unknown>;
-  };
+  path: string;
+  type: string;
+  family: string;
+  inputs?: string[];
+  outputs?: string[];
+  flags?: string[];
+  node: [number, number, number, number];
+  pars: Record<string, unknown>;
+  [key: string]: unknown;
 }
 
 export interface ChildInfo {
@@ -263,7 +286,12 @@ export interface ClientOptions {
   port?: string | number;
   /** fetch implementation (default: the global one). */
   fetch?: typeof globalThis.fetch;
+  /** Milliseconds a request may take (default: $ACRO_TD_MCP_TIMEOUT_MS, else 60 s). */
+  timeoutMs?: number;
 }
+
+// 127.0.0.1, not localhost: localhost can resolve to ::1 first, where TD doesn't listen
+const host = (port: number | string) => `http://127.0.0.1:${port}`;
 
 export class AcroMCPClient {
   private baseUrl: string;
@@ -274,18 +302,20 @@ export class AcroMCPClient {
   private readonly registryPath: string;
   private readonly cwd: string;
   private readonly fetchImpl: typeof globalThis.fetch;
+  private readonly timeoutMs: number;
 
   constructor(options: ClientOptions = {}) {
     this.registryPath = options.registryPath ?? defaultRegistryPath();
     this.cwd = options.cwd ?? process.cwd();
     this.fetchImpl = options.fetch ?? globalThis.fetch;
+    this.timeoutMs = options.timeoutMs ?? (Number(process.env.ACRO_TD_MCP_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS);
 
     // Check for explicit port override first
     const envPort = options.port ?? process.env.ACRO_TD_MCP_PORT;
     if (envPort) {
       this.fixedPort = true;
       this.port = Number(envPort);
-      this.baseUrl = `http://localhost:${envPort}`;
+      this.baseUrl = host(envPort);
       return;
     }
 
@@ -299,7 +329,7 @@ export class AcroMCPClient {
       // Fallback to default port if no instances found
       this.port = 54200;
     }
-    this.baseUrl = `http://localhost:${this.port}`;
+    this.baseUrl = host(this.port);
   }
 
   /**
@@ -326,7 +356,7 @@ export class AcroMCPClient {
     if (instance) {
       this.selectedInstance = instance;
       this.port = instance.port;
-      this.baseUrl = `http://localhost:${instance.port}`;
+      this.baseUrl = host(instance.port);
     }
     return instance;
   }
@@ -368,7 +398,7 @@ export class AcroMCPClient {
     if (instance) {
       this.selectedInstance = instance;
       this.port = instance.port;
-      this.baseUrl = `http://localhost:${instance.port}`;
+      this.baseUrl = host(instance.port);
       return instance;
     }
     return null;
@@ -391,27 +421,38 @@ export class AcroMCPClient {
     let res: Response;
     try {
       const fetchImpl = this.fetchImpl;
-      res = await fetchImpl(url, { ...options, headers });
-    } catch {
-      throw new Error(
+      res = await fetchImpl(url, { ...options, headers, signal: AbortSignal.timeout(this.timeoutMs) });
+    } catch (err) {
+      if ((err as Error)?.name === "TimeoutError") {
+        throw new TdError(
+          `TouchDesigner didn't answer within ${Math.round(this.timeoutMs / 1000)} s. It may be busy ` +
+          `with a long cook or script, or stuck; the request may still finish. td_health shows when it's back.`,
+          408
+        );
+      }
+      throw new TdError(
         `Cannot connect to TouchDesigner at ${this.baseUrl}. ` +
-        `Is TouchDesigner running with AcroMCP active?`
+        `Is TouchDesigner running with AcroMCP active?`,
+        0
       );
     }
 
     if (res.status === 401) {
-      throw new Error(
+      throw new TdError(
         `AcroMCP at ${this.baseUrl} rejected the request token. The registry ` +
-        `entry for port ${this.port} is missing or stale: reload AcroMCP or restart TouchDesigner.`
+        `entry for port ${this.port} is missing or stale: reload AcroMCP or restart TouchDesigner.`,
+        401
       );
     }
+    const body = await res.json().catch(() => null);
     if (res.status === 403 || res.status === 415) {
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(
-        `AcroMCP at ${this.baseUrl} refused the request: ${body.error ?? res.statusText}`
-      );
+      const error = (body as { error?: string } | null)?.error;
+      throw new TdError(`AcroMCP at ${this.baseUrl} refused the request: ${error ?? res.statusText}`, res.status);
     }
-    return res.json();
+    if (!res.ok || (body as { success?: unknown } | null)?.success === false) {
+      throw new TdError(describeFailure(res.status, body), res.status);
+    }
+    return body;
   }
 
   async health(): Promise<HealthResult> {
@@ -428,9 +469,9 @@ export class AcroMCPClient {
     }) as Promise<ExecResult>;
   }
 
-  async getOp(path: string, extra?: string): Promise<OpInfo> {
+  async getOp(path: string, all?: boolean): Promise<OpInfo> {
     const params = new URLSearchParams({ path });
-    if (extra) params.set("extra", extra);
+    if (all) params.set("all", "true");
     return this.request(`/api/op?${params}`) as Promise<OpInfo>;
   }
 

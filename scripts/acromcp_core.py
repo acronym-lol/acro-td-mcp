@@ -9,12 +9,17 @@ Operators are duck-typed: anything with nodeX, nodeY, nodeWidth, nodeHeight
 (and `docked`, `name`, `path` where used) works, so tests pass simple fakes.
 """
 
+import ast
+import contextlib
+import difflib
 import hmac
 import ipaddress
 import json
+import linecache
 import os
 import socket
 import tempfile
+import traceback
 
 REGISTRY_FILENAME = 'acro-td-mcp-instances.json'
 PORT_RANGE = (54200, 54209)
@@ -326,6 +331,143 @@ def find_empty_area(all_bounds, w, h, start_x=0, start_y=0, margin=50):
 
 
 # -----------------------------------------------------------------------------
+# Running code (td_execute)
+# -----------------------------------------------------------------------------
+
+# The file name td_execute code runs under: tracebacks show it, with the code's own lines
+CODE_FILENAME = '<td_execute>'
+
+
+def run_code(code, namespace):
+    """
+    Run `code` in `namespace` the way a notebook cell runs, and return (kind, value).
+
+    A lone expression is evaluated: ('eval', its value). Statements are executed, and
+    when the last one is an expression its value comes back: ('exec', value or None).
+    Everything shares the one namespace, so functions and comprehensions see the code's
+    top-level names. A SyntaxError propagates unchanged.
+    """
+    # Register the source so tracebacks can quote the code's lines
+    linecache.cache[CODE_FILENAME] = (len(code), None, code.splitlines(True), CODE_FILENAME)
+    try:
+        expression = compile(code, CODE_FILENAME, 'eval')
+    except SyntaxError:
+        expression = None
+    if expression is not None:
+        return 'eval', eval(expression, namespace)
+    tree = ast.parse(code, CODE_FILENAME, 'exec')
+    last = tree.body.pop() if tree.body and isinstance(tree.body[-1], ast.Expr) else None
+    exec(compile(tree, CODE_FILENAME, 'exec'), namespace)
+    if last is None:
+        return 'exec', None
+    return 'exec', eval(compile(ast.Expression(last.value), CODE_FILENAME, 'eval'), namespace)
+
+
+def user_traceback(exc, filename=CODE_FILENAME):
+    """
+    The traceback of an exception from td_execute code, starting at the code's own
+    frames: AcroMCP's frames above them are noise to whoever wrote the code.
+    """
+    te = traceback.TracebackException.from_exception(exc)
+    frames = list(te.stack)
+    first = next((i for i, f in enumerate(frames) if f.filename == filename), None)
+    te.stack = traceback.StackSummary.from_list(frames[first:] if first is not None else [])
+    return ''.join(te.format()).strip()
+
+
+# -----------------------------------------------------------------------------
+# Undo
+# -----------------------------------------------------------------------------
+
+@contextlib.contextmanager
+def undo_block(undo, name, enable=True):
+    """
+    Make everything inside one undo step named `name`, given TouchDesigner's `ui.undo`.
+
+    AcroMCP's requests run with undo recording off, but a block records anyway
+    (PROBES.md, Undo). An empty block leaves no step, so wrapping a request that ends
+    up changing nothing costs nothing. The block always closes, even on an exception,
+    keeping what changed before it. Changes deferred with run() aren't part of it.
+    """
+    opened = False
+    if enable and undo is not None:
+        try:
+            undo.startBlock(name)
+            opened = True
+        except Exception:
+            pass
+    try:
+        yield opened
+    finally:
+        if opened:
+            try:
+                undo.endBlock()
+            except Exception:
+                pass
+
+
+# -----------------------------------------------------------------------------
+# Reading operators (td_op, td_errors)
+# -----------------------------------------------------------------------------
+
+def glsl_compile_errors(info_text, limit=20):
+    """
+    The error lines of a GLSL operator's `_info` DAT text, which is where TouchDesigner
+    puts compile errors (the operator itself only warns). The summary line is dropped.
+    """
+    errors = []
+    for line in (info_text or '').splitlines():
+        line = line.strip()
+        if line.lower().startswith('error') and 'compilation errors' not in line:
+            errors.append(line)
+    return errors[:limit]
+
+
+def compact_value(value, max_len=200):
+    """A parameter value made small for a reply: floats to 6 significant digits, operators
+    as their paths, long strings cut short."""
+    if isinstance(value, bool) or value is None or isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if value != value or value in (float('inf'), float('-inf')):
+            return str(value)
+        rounded = float('%.6g' % value)
+        return int(rounded) if rounded.is_integer() and abs(rounded) < 1e15 else rounded
+    if not isinstance(value, str):
+        path = getattr(value, 'path', None)
+        value = path if isinstance(path, str) else str(value)
+    return value if len(value) <= max_len else value[:max_len] + '...'
+
+
+def par_summary(par):
+    """
+    One parameter for a reply: its value, or for a parameter driven by something else,
+    what drives it and the value it gives.
+    """
+    value = compact_value(par.eval())
+    mode = getattr(getattr(par, 'mode', None), 'name', 'CONSTANT')
+    if mode == 'EXPRESSION':
+        return {'expr': par.expr, 'value': value}
+    if mode == 'BIND':
+        return {'bind': par.bindExpr, 'value': value}
+    if mode == 'EXPORT':
+        return {'export': getattr(getattr(par, 'exportOP', None), 'path', None), 'value': value}
+    return value
+
+
+def closest(name, candidates, n=3):
+    """Up to n of `candidates` that look like `name`, most alike first, for a 'did you mean'."""
+    lower = {}
+    for c in candidates:
+        lower.setdefault(c.lower(), c)
+    key = name.lower()
+    found = difflib.get_close_matches(key, list(lower), n=n, cutoff=0.6)
+    # Names that start with it too, e.g. 'resolution' -> resolutionw, resolutionh
+    found += sorted(c for c in lower if c.startswith(key) and c != key and c not in found)
+    return [lower[f] for f in found[:n]]
+
+
+# -----------------------------------------------------------------------------
 # Follow: keep the network editor on what a write made or changed
 # -----------------------------------------------------------------------------
 
@@ -341,12 +483,18 @@ PARAM_PANEL_PX = 400
 FOLLOW_DELAY_FRAMES = 3
 
 
+def _under(path, prefix):
+    return bool(prefix) and (path == prefix or path.startswith(prefix.rstrip('/') + '/'))
+
+
+def td_system_path(path):
+    """True for paths in TouchDesigner's own networks (/local, /sys, /ui, /perform)."""
+    return any(_under(path, prefix) for prefix in FOLLOW_SKIP)
+
+
 def follow_skipped(path, own_path):
     """True for operators Follow ignores: TouchDesigner's own networks, and AcroMCP itself."""
-    for prefix in FOLLOW_SKIP + (own_path,):
-        if path == prefix or path.startswith(prefix.rstrip('/') + '/'):
-            return True
-    return False
+    return td_system_path(path) or _under(path, own_path)
 
 
 def scan_new(lookup, high, max_gap=256):

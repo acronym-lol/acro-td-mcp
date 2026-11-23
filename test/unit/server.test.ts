@@ -10,7 +10,7 @@ import { DEFAULT_REFERENCE_DIR, VALID_TOPICS } from "../../src/server.ts";
 const ROUTE_CASES: Array<{ tool: string; args: Record<string, unknown>; route: string; sent?: Record<string, unknown> }> = [
   { tool: "td_health", args: {}, route: "GET /" },
   { tool: "td_execute", args: { code: "1+1", from_op: "/project1" }, route: "POST /api/exec", sent: { code: "1+1", from_op: "/project1" } },
-  { tool: "td_op", args: { path: "/project1/noise1" }, route: "GET /api/op", sent: { path: "/project1/noise1" } },
+  { tool: "td_op", args: { path: "/project1/noise1", all: true }, route: "GET /api/op", sent: { path: "/project1/noise1", all: "true" } },
   { tool: "td_children", args: { path: "/project1", depth: 2, tags: "a,b" }, route: "GET /api/children", sent: { path: "/project1", depth: "2", tags: "a,b" } },
   { tool: "td_get_par", args: { path: "/n", name: "tx" }, route: "GET /api/par", sent: { path: "/n", name: "tx" } },
   { tool: "td_set_par", args: { path: "/n", name: "tx", value: 2 }, route: "POST /api/par", sent: { path: "/n", name: "tx", value: 2 } },
@@ -58,7 +58,7 @@ describe("tools reach AcroMCP", () => {
     }
     const instances = await h.call("td_instances");
     assert.ok(!instances.text.includes(FAKE_TOKEN), "td_instances leaked the token");
-    assert.match(instances.text, /"is_selected": true/);
+    assert.match(instances.text, /"is_selected":true/);
   });
 });
 
@@ -105,21 +105,51 @@ describe("errors from TouchDesigner", () => {
     assert.match(reply.text, /only accepts requests from this machine/);
   });
 
-  test("a 404 from TouchDesigner is a failed call",
-    { todo: "Phase 1: today 400/404/500 bodies come back as normal results" },
-    async () => {
-      h.td.route("GET /api/par", () => ({ status: 404, body: { error: "Operator not found: /missing" } }));
-      const reply = await h.call("td_get_par", { path: "/missing", name: "tx" });
-      assert.equal(reply.isError, true);
-    });
+  test("a 404 from TouchDesigner is a failed call that keeps its hint", async () => {
+    h.td.route("GET /api/par", () => ({ status: 404, body: { error: "Operator not found: /missing. / has mising." } }));
+    const reply = await h.call("td_get_par", { path: "/missing", name: "tx" });
+    assert.equal(reply.isError, true);
+    assert.match(reply.text, /\/ has mising/);
+  });
 
-  test("a failed Python run is a failed call",
-    { todo: "Phase 1: today a 400 {success:false} comes back as a normal result" },
-    async () => {
-      h.td.route("POST /api/exec", () => ({ status: 400, body: { success: false, error: "division by zero" } }));
-      const reply = await h.call("td_execute", { code: "1/0" });
-      assert.equal(reply.isError, true);
-    });
+  test("a failed Python run is a failed call with the traceback and what it printed", async () => {
+    h.td.route("POST /api/exec", () => ({
+      status: 400,
+      body: {
+        success: false,
+        error: "ZeroDivisionError: division by zero",
+        traceback: 'Traceback (most recent call last):\n  File "<td_execute>", line 2, in <module>\nZeroDivisionError: division by zero',
+        stdout: "got here\n",
+      },
+    }));
+    const reply = await h.call("td_execute", { code: "print('got here')\n1/0" });
+    assert.equal(reply.isError, true);
+    assert.match(reply.text, /<td_execute>", line 2/);
+    assert.match(reply.text, /ZeroDivisionError/);
+    assert.match(reply.text, /Printed before the error:\ngot here/);
+  });
+
+  test("success:false in a 200 is a failed call", async () => {
+    h.td.route("GET /api/layout", () => ({ body: { success: false, error: "nope" } }));
+    const reply = await h.call("td_layout", { path: "/" });
+    assert.equal(reply.isError, true);
+    assert.match(reply.text, /nope/);
+  });
+
+  test("a 500 without a body is still a failed call", async () => {
+    h.td.route("GET /api/children", () => ({ status: 500, body: "" }));
+    const reply = await h.call("td_children", { path: "/" });
+    assert.equal(reply.isError, true);
+    assert.match(reply.text, /HTTP 500/);
+  });
+
+  test("replies are compact JSON", async () => {
+    h.td.route("GET /api/editor/selection", () => ({ body: { operators: [{ path: "/a", name: "a" }] } }));
+    const reply = await h.call("td_selection");
+    assert.equal(reply.isError, false);
+    assert.ok(!reply.text.includes("\n"), reply.text);
+    assert.doesNotThrow(() => JSON.parse(reply.text));
+  });
 });
 
 describe("panel preview", () => {
@@ -138,7 +168,7 @@ describe("panel preview", () => {
     const reply = await h.call("td_panel_preview", { path: "/p" });
     assert.equal(reply.isError, false, reply.text);
     assert.equal(polls, 3);
-    assert.match(reply.text, /"width": 8/);
+    assert.match(reply.text, /"width":8/);
   });
 
   test("a capture that never finishes is a failed call", async () => {

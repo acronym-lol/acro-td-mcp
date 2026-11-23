@@ -21,7 +21,8 @@ export class TD {
     const res = await fetch(`http://127.0.0.1:${this.target.port}/api/exec`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.target.token}` },
-      body: JSON.stringify({ code }),
+      // Setup and checks stay out of TD's undo history (older AcroMCPs ignore the flag)
+      body: JSON.stringify({ code, undo: false }),
       signal: AbortSignal.timeout(15000),
     });
     const body = (await res.json()) as Record<string, any>;

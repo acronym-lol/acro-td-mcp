@@ -36,7 +36,7 @@ describe("live: smoke", { skip }, () => {
   test("td_execute evaluates an expression", async () => {
     const reply = await mcp.call("td_execute", { code: "1+1" });
     assert.equal(reply.isError, false, reply.text);
-    assert.match(reply.text, /"result": 2/);
+    assert.match(reply.text, /"result":2/);
   });
 
   test("td_children sees an operator made in the sandbox", async () => {

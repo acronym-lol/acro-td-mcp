@@ -2,6 +2,30 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+- **Follow, on by default:** the network editor follows the agent's work. After a write, the first network editor pane glides to the operators it made or changed, moving into their network if needed. It waits two frames on the UI clock, so it works while the timeline is paused, and it stops gliding when you pan or zoom. `Follow` and `Follow Time` on the new MCP page turn it off or change the glide's length.
+- **One undo step per call:** every call that changes TouchDesigner is now one undo step named after its tool (`AcroMCP: td_execute`, `AcroMCP: td_set_par`, `AcroMCP: td_panel_click`), so Ctrl+Z takes back a whole call. Before, nothing AcroMCP changed could be undone. Reads add no steps.
+- **`td_execute` runs code like a notebook cell:** the code shares one namespace, so its functions and comprehensions see its own names (before, they failed with NameError). The last line's value comes back when it's an expression. `me`, relative `op()` paths and `parent()` work from `from_op`. A failure comes back as a failed call with a traceback that starts at the code's own lines, plus anything printed before it, instead of a normal result holding AcroMCP's frames.
+- **Every failure is a failed call:** any error from TouchDesigner, and any request it takes over 60 seconds to answer, is now marked as an error, so agents stop treating it as success. `ACRO_TD_MCP_TIMEOUT_MS` changes the limit.
+- **Missing names get suggestions:**
+  - A missing operator says where its path stops matching and lists the closest names there.
+  - A wrong parameter name lists the closest real ones.
+- **`td_op` is short:** it returns wires, flags, size, problems, the component's custom parameters, and only the parameters changed from their defaults, with expressions, binds and exports shown alongside their values. `all: true` lists every parameter. It replaces the full TDJSON dump.
+- **`td_errors` finds the problems that were invisible before:**
+  - It adds Python script errors, such as a failing DAT Execute callback.
+  - For a failed GLSL shader, it adds the compile log.
+  - It compiles GLSL operators that nothing has displayed yet, so their errors can't hide.
+  - When run from the root, it leaves TouchDesigner's own networks out.
+- **`td_health` says more:** it adds the build the project was saved with, the frame rate, whether the timeline is playing, perform mode, whether Follow is on, and the Samples folder.
+- **The MCP server introduces itself:** it now sends a short set of instructions naming the traps that cost agents the most calls, and labels each tool as reading or changing TouchDesigner. Tool descriptions are shorter and replies are compact JSON, so the tool list is smaller than before even with the instructions.
+- **Fixes:**
+  - The server talks to `127.0.0.1` instead of `localhost`, which could resolve to an IPv6 address TouchDesigner doesn't listen on.
+  - On builds from 2025.33060 on, the Web Server DAT listens on `127.0.0.1` only.
+  - A session started in a subfolder of a git worktree now picks the worktree's TouchDesigner, not the main checkout's.
+  - `td_help` reads the offline help of the TouchDesigner that's running, wherever it's installed.
+  - `td_panel_preview` works while the timeline is paused.
+  - The server reports AcroMCP's version.
+
 ## [1.2.1] - 2026-11-03
 - Updated the MCP server's dependencies (MCP SDK 1.32, zod 4, esbuild 0.28), so npm audit is clean. The server now builds from the module's own lockfile, and the bundle ships with dist/THIRD_PARTY_LICENSES.txt, the licenses of the packages built into it.
 

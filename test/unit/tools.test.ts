@@ -51,11 +51,19 @@ describe("tools/list", () => {
       `tools/list + instructions is ${bytes} bytes, over the ${toolsListBytes}-byte budget`);
   });
 
-  test("every tool says whether it only reads",
-    { todo: "Phase 1: tool annotations (readOnlyHint / destructiveHint)" },
-    () => {
-      for (const t of tools) {
-        assert.equal(typeof t.annotations?.readOnlyHint, "boolean", `${t.name} has no readOnlyHint`);
-      }
-    });
+  test("every tool says whether it only reads", () => {
+    for (const t of tools) {
+      assert.equal(typeof t.annotations?.readOnlyHint, "boolean", `${t.name} has no readOnlyHint`);
+    }
+  });
+
+  test("tools that change TouchDesigner say so", () => {
+    const writes = tools.filter((t) => t.annotations?.readOnlyHint === false).map((t) => t.name).sort();
+    assert.deepEqual(writes, ["td_execute", "td_panel_click", "td_set_par"]);
+  });
+
+  test("the instructions point at the guide and stay short", () => {
+    assert.match(instructions, /td_guide/);
+    assert.ok(Buffer.byteLength(instructions) < 1200, `instructions are ${Buffer.byteLength(instructions)} bytes`);
+  });
 });

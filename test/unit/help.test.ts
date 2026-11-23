@@ -94,6 +94,33 @@ describe("lookup", () => {
     assert.match(out, /offline help not available/);
   });
 
+  test("reads the help of the TouchDesigner that's running, found through its Samples folder", async () => {
+    const samples = fs.mkdtempSync(path.join(os.tmpdir(), "acro-samples-"));
+    const dir = path.join(samples, "Learn", "OfflineHelp", "https.docs.derivative.ca");
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "Noise_TOP.htm"), PAGE);
+      let asked = 0;
+      const help = createHelp({ fetch: noNetwork, locate: async () => { asked += 1; return samples; } });
+      assert.match(await help.lookup("Noise TOP"), /^# Noise TOP/);
+      await help.lookup("Noise TOP");
+      assert.equal(asked, 1, "asks TouchDesigner once");
+    } finally {
+      fs.rmSync(samples, { recursive: true, force: true });
+    }
+  });
+
+  test("asks TouchDesigner again after it couldn't be reached", async () => {
+    let asked = 0;
+    const help = createHelp({
+      fetch: noNetwork,
+      locate: async () => { asked += 1; throw new Error("not running"); },
+    });
+    await help.lookup("Nothing Here");
+    await help.lookup("Nothing Here");
+    assert.equal(asked, 2);
+  });
+
   test("says so when nothing is found anywhere", async () => {
     const help = createHelp({ dir: null, fetch: noNetwork });
     assert.match(await help.lookup("Nothing Here"), /No pages found matching "Nothing Here"/);

@@ -14,8 +14,9 @@ const WIKI_BASE_URL = "https://docs.derivative.ca";
 // Path resolution
 // ---------------------------------------------------------------------------
 
-const HELP_SUBPATH =
-  "Samples/Learn/OfflineHelp/https.docs.derivative.ca";
+/** Where the offline help sits inside TouchDesigner's Samples folder. */
+const OFFLINE_SUBPATH = "Learn/OfflineHelp/https.docs.derivative.ca";
+const HELP_SUBPATH = `Samples/${OFFLINE_SUBPATH}`;
 
 export function findHelpDir(): string | null {
   // Environment override
@@ -299,6 +300,11 @@ export interface HelpOptions {
   dir?: string | null;
   /** fetch implementation for the docs.derivative.ca fallback. */
   fetch?: typeof globalThis.fetch;
+  /**
+   * The running TouchDesigner's Samples folder (app.samplesFolder), so the help comes
+   * from the build in use wherever it's installed. Tried before the usual install path.
+   */
+  locate?: () => Promise<string | null | undefined>;
 }
 
 export interface Help {
@@ -312,6 +318,23 @@ export function createHelp(options: HelpOptions = {}): Help {
   const fetchImpl = options.fetch ?? globalThis.fetch;
   let cachedDir: string | null | undefined = options.dir;
   let cachedIndex: string[] | null = null;
+  // Whether the running TouchDesigner has been asked where its help is
+  let located = options.dir !== undefined || !options.locate;
+
+  async function locateFromTD(): Promise<void> {
+    if (located || process.env.TD_HELP_PATH) return;
+    try {
+      const samples = await options.locate!();
+      located = true;
+      const dir = samples ? resolve(samples, OFFLINE_SUBPATH) : null;
+      if (dir && existsSync(dir)) {
+        cachedDir = dir;
+        cachedIndex = null;
+      }
+    } catch {
+      // TouchDesigner isn't reachable yet: use the usual path, and ask again next time
+    }
+  }
 
   function getHelpDir(): string | null {
     if (cachedDir === undefined) {
@@ -375,6 +398,7 @@ export function createHelp(options: HelpOptions = {}): Help {
   }
 
   async function lookup(query: string): Promise<string> {
+    await locateFromTD();
     // Try offline help first
     if (isAvailable()) {
       const result = findPage(query);
