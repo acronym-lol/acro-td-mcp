@@ -13,7 +13,7 @@
  */
 
 import { spawn, execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -133,7 +133,9 @@ async function runAgent(spec: Spec, prompt: string, port: number, logPath: strin
     "--setting-sources", "project",
     // --setting-sources doesn't keep out ~/.claude/CLAUDE.md, and --safe-mode drops the MCP server too.
     // Without this, the baseline agents followed it and wrote notes into the user's vault through td_execute.
-    "--settings", JSON.stringify({ claudeMdExcludes: ["**/CLAUDE.md"] }),
+    // Auto memory off too: it made a memory folder in ~/.claude/projects for every run, and the T12 agent
+    // spent a call trying to read a MEMORY.md.
+    "--settings", JSON.stringify({ claudeMdExcludes: ["**/CLAUDE.md"], autoMemoryEnabled: false }),
     "--disable-slash-commands",
     "--no-session-persistence",
     "--max-budget-usd", String(spec.budgetUsd),
@@ -146,7 +148,8 @@ async function runAgent(spec: Spec, prompt: string, port: number, logPath: strin
     tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, wallSec: 0,
   };
   const started = Date.now();
-  const child = spawn(process.env.CLAUDE_BIN ?? "claude", args, { cwd: work, env: cleanEnv(), stdio: ["pipe", "pipe", "pipe"] });
+  const env = { ...cleanEnv(), CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" };
+  const child = spawn(process.env.CLAUDE_BIN ?? "claude", args, { cwd: work, env, stdio: ["pipe", "pipe", "pipe"] });
   child.stdin.end(prompt);
 
   let timedOut = false;
@@ -208,6 +211,8 @@ async function runAgent(spec: Spec, prompt: string, port: number, logPath: strin
   if (code !== 0 && t.subtype === "no result") {
     console.log(`    claude exited with ${code}: ${stderr.trim().slice(0, 500)}`);
   }
+  // The workspace holds a copy of the registry, session token included
+  try { rmSync(work, { recursive: true, force: true }); } catch { /* still locked; the OS clears temp */ }
   return t;
 }
 
