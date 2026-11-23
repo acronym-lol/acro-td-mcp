@@ -1,147 +1,261 @@
 ---
-last_reviewed: 2026-08-27
+last_reviewed: 2026-11-23
 ---
 
 # MCP Tools
 
-Every tool registered by the Acro TD MCP server. Tool names are prefixed `td_*` to keep the TouchDesigner namespace obvious to MCP clients.
+Every tool the Acro TD MCP server registers. For the request and reply of each HTTP route underneath, see the [HTTP API Reference](http-api).
 
-For request / response detail on the underlying HTTP layer, see the [HTTP API Reference](http-api).
+## What every tool shares
+
+- **Failed calls are marked as failed.** An error from TouchDesigner, or no answer within 60 seconds, comes back as a failed tool call with the reason. A Python failure comes with a traceback that starts at your code. `ACRO_TD_MCP_TIMEOUT_MS` changes the time limit.
+- **Wrong names get suggestions.** A missing operator says where its path stops matching and lists the closest names there. A wrong parameter name lists the closest real ones, and a bad menu item lists the items.
+- **One call is one undo step.** Every tool that changes TouchDesigner makes a single step, such as `AcroMCP: td_build`, so Ctrl+Z takes back the whole call.
+- **Writes report a check.** `td_execute`, `td_set_par`, `td_dat`, `td_build` and `td_arrange` add a `check` to their reply when something is off:
+  - overlaps, operators left at 0,0, and docked operators far from their host, for what the call made or moved;
+  - errors, for everything it touched. New operators are cooked first, so their errors show at once.
+- **Follow.** With the `Follow` parameter on (the default), the network editor glides to what a write made or changed; see [Follow](#follow).
+- **Replies are compact JSON.** Tools are annotated as reading or changing TouchDesigner. At connect, the server sends a short set of instructions naming the traps that cost agents the most calls.
 
 ---
 
-## Connection & instances
+## Connection
 
 ### `td_health`
 
-Confirm TouchDesigner is up. Returns:
+The build, the build the project was saved with, the project, the target and current frame rate, whether the timeline is playing, perform mode, whether Follow is on, and TouchDesigner's Samples folder.
 
-```json
-{ "status": "ok", "td_version": "099", "td_build": "2025.32280",
-  "project": "AcroCore.toe", "osName": "Windows" }
-```
-
-Maps to `GET /`.
+A paused timeline matters: it stops feedback and simulations, and delayed `run()` calls wait for play unless they use `delayRef=op('/ui')`.
 
 ### `td_instances`
 
-List every TD instance that has registered itself in `tempdir/acro-td-mcp-instances.json`. Useful when several TD projects are open and you want to confirm the MCP client is talking to the right one. Returns:
+Every TouchDesigner instance registered in the instance registry, and which one this server talks to.
 
-```json
-{
-  "cwd": "C:/Software/acro-td-core",
-  "selected": { "port": 54200, "project_name": "acro-td-core" },
-  "instances": [
-    { "port": 54200, "project_name": "acro-td-core", "project_path": "…",
-      "started": "…", "is_selected": true }
-  ]
-}
-```
+**How the server picks one:**
+1. The project that holds the working directory wins. Of several, the deepest wins, so a git worktree inside the main checkout picks the worktree's TouchDesigner.
+2. Failing that, the project nearest below the working directory.
+3. Failing that, the first one running.
 
-The MCP server auto-selects an instance by matching `process.cwd()` against each instance's `project_path`, then stays with that TD process (tracked by PID) even if its port changes. Pure client-side logic — no HTTP call. See [MCP Auto-Selection](http-api#mcp-auto-selection).
+It then stays with that TouchDesigner by process id.
 
-Each registry entry also holds the instance's access token, which the MCP server sends on every request. `td_instances` never includes it in its output.
+The access tokens in the registry never appear in any reply.
 
 ---
 
-## Code execution
+## Python
 
 ### `td_execute`
 
-Run Python in TD. Args:
+Run Python in TouchDesigner.
 
-| Arg | Required | Description |
-|-----|----------|-------------|
-| `code` | yes | Python source |
-| `from_op` | no | Operator path used as `me` (default `/`) |
+| Arg | Description |
+|-----|-------------|
+| `code` | Python source |
+| `from_op` | The operator the code runs as (default `/`) |
 
-The webserver tries `eval(code)` first; on `SyntaxError` it falls back to `exec(code)` and returns whatever locals the exec produced. Stdout and stderr are captured.
+**Results:** a lone expression returns its value. For statements, the last line's value comes back when it's an expression, as in a notebook cell. `print()` output comes back as `stdout`.
 
-Maps to `POST /api/exec`.
+**Namespace:** the code shares one namespace, so its functions and comprehensions see its own names. `me` is `from_op`, and relative `op()` paths and `parent()` resolve from it.
+
+**Failure:** an exception fails the call with its traceback, starting at the code's own lines, and anything printed before it.
 
 ---
 
-## Operator inspection
+## Looking
 
 ### `td_op`
 
-Serialize a single operator with all params via `TDJSON.opToJSONOp`. Args: `path`, optional `extra` (attribute filter, default `*`). Maps to `GET /api/op`.
+**By default,** an operator's summary:
+- type, wires, flags, node box, dock, and docked operators;
+- a line about its output: a TOP's resolution, a CHOP's channels, point counts, a DAT's size;
+- its errors, script errors and shader compile errors;
+- the component's custom parameters and every parameter changed from its default, with any expression, bind or export.
+
+| Arg | Description |
+|-----|-------------|
+| `path` | The operator |
+| `pars` | A name pattern (`resolution*`, `tx ty`): the matching parameters in full, with value, default, label, style, page, menu items and limits |
+| `type` | Instead of `path`: an operator type such as `blurTOP`, to learn its parameter names before making one |
+| `all` | Every parameter, not just changed ones |
 
 ### `td_children`
 
-List children of a path. Args: `path` (default `/`), `depth` (default `1`), `tags` (comma-separated tag filter — useful for `version_tracking` / `tox_managed` discovery). Maps to `GET /api/children`.
+The operators under a path.
 
-### `td_get_par`
+| Arg | Default | Description |
+|-----|---------|-------------|
+| `path` | `/` | Parent |
+| `depth` | `1` | How deep |
+| `type` | — | A family (`TOP`), a type (`noiseTOP`) or part of one (`glsl`) |
+| `name` | — | Pattern, e.g. `noise*` |
+| `tags` | — | Comma-separated tags |
+| `wires` | `false` | Each operator's inputs too, listed in signal order |
 
-Read a single parameter. Args: `path`, `name`. Returns value, default, type (style), label, page. Maps to `GET /api/par`.
+### `td_view`
 
-### `td_set_par`
+See any operator: a TOP's image, or the viewer of a CHOP, SOP, DAT or panel. The image comes back in the reply for the model to look at, followed by a line saying what it is.
 
-Write a single parameter. Args: `path`, `name`, `value` (string / number / boolean). Maps to `POST /api/par`.
+| Arg | Default | Description |
+|-----|---------|-------------|
+| `path` | — | Any operator |
+| `size` | `medium` | Longest side: `small` 256, `medium` 512, `large` 1024 px (never larger than a TOP itself) |
+| `delay_frames` | `0` | Frames to wait first, e.g. to let a simulation run |
+| `pulse` | — | Parameters to pulse first, as `"/path/op.par"`, e.g. a reset |
+| `save` | `false` | Save to a file and return its path instead of the image |
 
----
+**How images are made:**
+- A TOP is JPEG, about 15 KB at 512 pixels, and comes back in the same request.
+- Viewers are PNG, captured a few frames later.
+- Waits run on the UI clock, so they work while the timeline is paused.
+- A note says when the image is all black, one flat colour, or transparent.
 
-## Visuals
+### `td_values`
 
-### `td_top_preview`
+Numbers instead of a picture.
 
-Save a TOP to a temp PNG. Arg: `path`. Returns the file path + dimensions; use the client's `Read` tool to view. Maps to `GET /api/top`.
+| Arg | Default | Description |
+|-----|---------|-------------|
+| `path` | — | The operator |
+| `grid` | `4` | Cells per side of a TOP's colour grid |
+| `compare_to` | — | Another operator of the same family; adds the difference |
 
-### `td_panel_preview`
-
-Save a panel COMP's rendered output to a temp PNG via an internal OP Viewer TOP. Two-phase: the MCP client polls until the capture is ready. Arg: `path`. Maps to `POST /api/panel/start` → `GET /api/panel/result`.
-
-### `td_panel_click`
-
-Simulate a mouse click on a panel COMP at normalized (0–1) coordinates. Args: `path`, `u`, `v`, optional `clickCount` / `left` / `middle` / `right`. Maps to `POST /api/panel/click`.
-
----
-
-## Network editor
-
-### `td_pane`
-
-Return the current network editor pane's owner path, view position, zoom, and pane name. Maps to `GET /api/editor/pane`.
-
-### `td_selection`
-
-Return the operators currently selected in the network editor. Maps to `GET /api/editor/selection`.
-
-### `td_bounds`
-
-Return the AABB bounds of an operator including its docked operators. Arg: `path`. Maps to `GET /api/bounds`.
-
-### `td_layout`
-
-List direct children of a path with their positions and sizes, sorted by `(x, y)`. Useful before creating new nodes — gives you a snapshot of the existing layout. Args: `path` (default `/`). Maps to `GET /api/layout`.
-
-### `td_find_empty`
-
-Find a clear position inside a component where a new node of size `w` × `h` can be placed without overlapping. Args: `path`, optional `w` / `h` / `margin`. Maps to `GET /api/find-empty`.
+**By family:**
+- **TOP:** mean, range, and a grid of cell colours with the top row first.
+- **CHOP:** each channel's minimum, maximum, mean and last value.
+- **SOP and POP:** point and primitive counts.
+- **DAT:** the first rows.
+- **COMP:** its children by family.
 
 ### `td_errors`
 
-Return errors and warnings for a path. Args: `path` (default `/`), `recurse` (default `true`). Maps to `GET /api/errors`.
+Errors, warnings, Python script errors and shader compile errors at a path and below (`path`, default `/`; `recurse`, default `true`).
+
+- **Python script errors** cover failing callbacks and extensions, which `errors()` alone never shows.
+- **A failed GLSL shader** gets the compile log from its `_info` DAT. A GLSL operator nothing has displayed yet is compiled first.
+- **From `/`,** TouchDesigner's own networks are left out.
+
+### `td_layout`
+
+A component's children with positions, sizes, and the host of each docked operator (`path`, default `/`). With `space: [width, height]`, it also returns `empty`, a clear spot that size.
+
+### `td_editor`
+
+What the user's network editor shows: the network, the view (x, y, zoom), the current operator and the selection.
+
+### `td_perf`
+
+The target and current frame rate, the frame time, how many operators under a path cooked lately, and the slowest of them with CPU and GPU time (`path`, default `/`; `top`, default 10).
 
 ---
 
-## Reference / documentation
+## Changing
+
+### `td_build`
+
+Create, set and wire a group of operators in one call and one undo step.
+
+```json
+{"parent": "/project1", "ops": [
+  {"name": "noise1", "type": "noiseTOP", "pars": {"period": 4}},
+  {"name": "level1", "type": "levelTOP", "inputs": ["noise1"], "pars": {"opacity": {"expr": "0.5"}}},
+  {"name": "out1", "type": "nullTOP", "inputs": ["level1"]}
+]}
+```
+
+**Each operator takes:**
+- `name`;
+- `type`, which you leave out to update one that exists;
+- `pars`, with the same values as `td_set_par`;
+- `inputs`: names or paths in order. `null` leaves one open, and `[]` disconnects them all;
+- optionally `at: [x, y]`.
+
+**Checked first:** everything is checked before anything changes, including types (with the closest names for a typo) and inputs. Wires stay within one network.
+
+**Safe to re-run:** an operator that exists with the same name and type is updated, not duplicated.
+
+**Placement:** new operators are laid out left to right, just right of whatever feeds them or in clear space, with docked DATs under their host. If a setting fails, the rest is still built and the failed call lists what to fix.
+
+### `td_arrange`
+
+Tidy a component's network (`path`), or just the operators named in `ops`.
+
+**The layout:**
+- Wired operators go in columns, left to right in wire order, ordered to cut crossing wires and level with their inputs.
+- Docked DATs go back under their host, where TouchDesigner itself puts them.
+- Unwired operators go in rows underneath.
+
+A whole network keeps its top-left corner; named operators move to the nearest clear spot.
+
+### `td_set_par`
+
+Set parameters on one operator from a map: `{"path": "/project1/noise1", "pars": {...}}`.
+
+**Each value is one of:**
+- a constant; a menu takes an item's name or label;
+- `{expr}` or `{bind}`;
+- `{reset: true}`, `{pulse: true}`, or `{unbind: true}` (keep the current value as a constant);
+- for a sequence's name, a list of blocks, e.g. `vec: [{"name": "uTime", "valuex": {"expr": "absTime.seconds"}}]`.
+
+If some fail, the rest are still set, and the failed call says which were set.
+
+### `td_dat`
+
+Read a DAT, or edit it.
+
+| Arg | Description |
+|-----|-------------|
+| `path` | The DAT |
+| `range` | `[first, last]`, from 1: lines of a text DAT, rows of a table |
+| `text` | New text for the whole DAT, or for `range`; a table takes tab-separated rows |
+| `find`, `replace` | Replace every match; finding none fails the call |
+
+**Synced DATs:** a DAT synced to a file keeps the file's line endings. TouchDesigner would otherwise rewrite the file with CRLF, so every line shows as changed in git.
+
+### `td_panel_click`
+
+Click a panel COMP at `u`, `v` (0 to 1 from its bottom-left), with `clicks` (default 1) and `button` (`left`, `middle` or `right`).
+
+---
+
+## Reference
 
 ### `td_guide`
 
-Read curated TD workflow guides shipped in `reference/`. With no arg, returns the main guide (`guide.md`). With `topic`, returns one of `operators`, `rendering`, `glsl`, `patterns`, `pops`, `networking`, `audio`. Pure client-side file read — no HTTP call.
+Curated TouchDesigner workflows and traps from `reference/`. With no `topic`, the main guide; topics cover operators, rendering, GLSL, patterns, POPs, networking, audio and more. Read from disk, with no TouchDesigner round trip.
 
 ### `td_help`
 
-Look up TouchDesigner's official documentation. Arg: `query` (operator name, Python class, or topic). Reads TouchDesigner's bundled offline help by default; falls back to `docs.derivative.ca` for newer content (POPs, etc.) or when offline help isn't available. Pure client-side fetch — no TD round-trip.
+TouchDesigner's official documentation for an operator (`Noise CHOP`), a Python class (`Par Class`) or a topic.
+
+**Where it comes from:** the offline help of the TouchDesigner that's running, wherever it's installed, falling back to docs.derivative.ca.
+
+**Size:** long pages are cut at 12,000 characters, with a list of their sections; `section` returns one part, such as `Parameters`.
+
+**`live`:** lists the class's Python members, with the first line of each one's documentation, from the running TouchDesigner.
 
 ---
 
-## Adding a new tool
+## Follow
 
-1. Add the endpoint to `scripts/AcroMCP.py` — handler method + route entry in `self.routes`.
-2. Add a typed client method in `src/client.ts`.
-3. Register the MCP tool in `src/index.ts` with a Zod schema and a thin wrapper that calls `client.<method>`.
-4. `npm run build`.
+With `Follow` on (the component's MCP page; on by default), each write brings its result into view in the first network editor.
 
-Pure documentation tools (like `td_guide`) skip steps 1 + 2 and only register on the Node side.
+**Timing:** it waits two frames on the UI clock, so it works with the timeline paused and stays clear of the frame that made the change.
+
+**Moving:**
+- Within a network it glides over `Follow Time` seconds (default 0.5; 0 jumps). Into another network it cuts.
+- It moves only when the work is out of view, zooms out to fit, and never zooms past 1.
+- It stops gliding the moment you pan, zoom or change network.
+
+Nothing is added to the scene, and reads, perform mode and work inside TouchDesigner's own networks never move the view.
+
+---
+
+## Adding a tool
+
+1. Add the route to `scripts/AcroMCP.py`: a handler, and an entry in `self.routes`. Put logic that doesn't need TouchDesigner in `scripts/acromcp_core.py`, with a test in `test/py/`.
+2. Add a typed method to `src/client.ts`.
+3. Register the tool in `src/server.ts`, with a zod schema, `annotations` (`readOnlyHint`, plus `destructiveHint` for writes) and a short description.
+4. Run `npm test`. The tool list snapshot changes (`UPDATE_SNAPSHOTS=1 npm test`), and the budget for what the model reads, in `test/unit/snapshots/budget.json`, has to hold.
+5. Add a live test in `test/live/`, run `npm run build`, and commit `dist/`.
+
+Pure documentation tools, like `td_guide`, skip steps 1 and 2.

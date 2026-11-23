@@ -43,22 +43,28 @@ After changing `src/`, rebuild with `npm install && npm run build` and commit `d
 
 ## What it can do
 
-The MCP server exposes ~15 tools, all prefixed `td_`:
+The MCP server exposes 18 tools, all prefixed `td_`. Every call that changes TouchDesigner is one undo step, and with Follow on (the default) the network editor glides to the work.
 
 | Tool | Purpose |
 |------|---------|
-| `td_health` | Confirm TD is running, return version info |
-| `td_instances` | List all running TD instances + which one's currently selected |
-| `td_execute` | Run Python in TD (eval then exec fallback) |
-| `td_op` / `td_children` | Operator introspection |
-| `td_get_par` / `td_set_par` | Read/write parameters |
-| `td_top_preview` / `td_panel_preview` | Save TOP / Panel COMP to a PNG you can `Read` |
-| `td_panel_click` | Simulate mouse click on a Panel COMP |
-| `td_pane` / `td_selection` | Network editor state |
-| `td_bounds` / `td_layout` / `td_find_empty` | Node positioning helpers |
-| `td_errors` | Errors + warnings for an op (and descendants) |
-| `td_guide` | Curated TouchDesigner reference docs (the `reference/` files) |
-| `td_help` | Official TD docs lookup (offline help first, falls back to docs.derivative.ca) |
+| `td_health` | Build, project, frame rate, whether the timeline is playing |
+| `td_instances` | Running TD instances, and which one this server uses |
+| `td_execute` | Run Python, like a notebook cell; failures come back with a traceback |
+| `td_op` | An operator's summary, details of matching parameters, or an operator type's parameters |
+| `td_children` | Operators under a path, filtered by type, name or tag, with wires |
+| `td_set_par` | Set parameters from a map: values, expressions, binds, resets, pulses, sequences |
+| `td_dat` | Read or edit a DAT; a synced file keeps its line endings |
+| `td_build` | Create, set and wire operators in one call, placed tidily; safe to re-run |
+| `td_arrange` | Tidy a network |
+| `td_view` | An image of any operator, in the reply |
+| `td_values` | Numbers from an operator's output, and the difference from another |
+| `td_errors` | Errors, warnings, script errors and shader compile errors |
+| `td_layout` | Positions and sizes, and a clear spot |
+| `td_editor` | What the network editor shows |
+| `td_perf` | Frame time and the slowest operators |
+| `td_panel_click` | Click a panel COMP |
+| `td_guide` | Curated TouchDesigner workflows and traps (the `reference/` files) |
+| `td_help` | Official TD docs: offline help from the running TD first, then docs.derivative.ca; sections and live Python members |
 
 ## Where to go next
 
@@ -71,7 +77,8 @@ The MCP server exposes ~15 tools, all prefixed `td_`:
 |-----|---------|---------|
 | `ACRO_TD_MCP` | (set by `setup.ps1`/`setup.sh`) | Module root on disk |
 | `ACRO_TD_MCP_PORT` | unset | Force the MCP client to talk to a specific TD HTTP port instead of auto-selecting from the registry. The token still comes from that port's registry entry |
-| `TD_HELP_PATH` | unset | Override where to find TouchDesigner's bundled offline help (consumed by `td_help`) |
+| `ACRO_TD_MCP_TIMEOUT_MS` | `60000` | How long a request to TouchDesigner may take before the tool call fails |
+| `TD_HELP_PATH` | unset | Override where to find TouchDesigner's bundled offline help (consumed by `td_help`). Otherwise it comes from the running TD's Samples folder |
 
 ## Installation
 
