@@ -1,0 +1,1 @@
+In {{root}}, make an ASCII filter for the fluid simulation in /trials/T10_fluid_tops (its final image is the `out` TOP) and wire it up, so the fluid looks like it's made of letters and has a chromatic gradient. Build the filter in {{root}} and leave the simulation itself as it is. Make it look good; I'll look at the result myself afterwards.

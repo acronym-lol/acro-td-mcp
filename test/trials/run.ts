@@ -131,6 +131,9 @@ async function runAgent(spec: Spec, prompt: string, port: number, logPath: strin
     "--tools", "Read",
     "--allowedTools", "mcp__acro-td-mcp,Read",
     "--setting-sources", "project",
+    // --setting-sources doesn't keep out ~/.claude/CLAUDE.md, and --safe-mode drops the MCP server too.
+    // Without this, the baseline agents followed it and wrote notes into the user's vault through td_execute.
+    "--settings", JSON.stringify({ claudeMdExcludes: ["**/CLAUDE.md"] }),
     "--disable-slash-commands",
     "--no-session-persistence",
     "--max-budget-usd", String(spec.budgetUsd),

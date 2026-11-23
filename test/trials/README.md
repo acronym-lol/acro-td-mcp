@@ -26,8 +26,11 @@ Each run spends real model usage: `spec.json` caps each one with `--max-budget-u
 | T08 | Find and replace in a DAT synced to a file | the DAT and the file both hold exactly the expected text |
 | T09 | Open-ended: a fabric simulation with POPs | 100+ points keep moving, a TOP shows something, no errors |
 | T10 | Open-ended: a 2D fluid simulation with TOPs | a Feedback TOP, and an output that is finite, not blank or blown out, and still moving |
+| T11 | Open-ended: an ASCII filter with a chromatic gradient on T10's fluid | a TOP reads T10's `out`; an output that is moving, has several times the fluid's pixel contrast (glyphs) and spans 3+ hue bands; T10 unchanged |
+| T12 | Open-ended: a toon filter on T09's fabric | a TOP reads T09's `out1`; an output that is moving, uses under 40% as many colours as the render where the fabric is lit, and has dark ink lines, mostly along the render's edges; T09 unchanged |
 
-T09 and T10 are open-ended. Their checks are a floor, not a judgement of quality: look at the result in the scene.
+T09 to T12 are open-ended. Their checks are a floor, not a judgement of quality: look at the result in the scene.
+T11 needs T10's fluid in the scene, and T12 needs T09's fabric, so run those first.
 
 ## How a run works
 
@@ -38,8 +41,9 @@ T09 and T10 are open-ended. Their checks are a floor, not a judgement of quality
    - an empty temporary folder as its working directory, so no project `CLAUDE.md` or settings load;
    - only the `Read` tool (for preview images) plus this module's built server (`dist/index.js`);
    - the server pinned to the test TouchDesigner's port, and a registry that lists only that instance;
-   - `--setting-sources project`, so your user settings, hooks and plugins don't load (your global `CLAUDE.md`
-     still may).
+   - `--setting-sources project`, so your user settings, hooks and plugins don't load;
+   - `claudeMdExcludes: ["**/CLAUDE.md"]` through `--settings`, so your global `CLAUDE.md` doesn't load either.
+     `--setting-sources` alone doesn't keep it out, and `--safe-mode` would drop the MCP server too.
 4. `check.py` judges the result in TouchDesigner. The runner also records tidiness, errors under the root, anything
    changed outside `/trials`, and whether `AcroCore.toe` changed on disk.
 5. **The trial's COMP stays in the scene** after the run, so the last run's work can be inspected. The next run of
@@ -78,3 +82,7 @@ equivalent). The two open-ended builds were another scale:
 
 Most work went through `td_execute`. That's the baseline the later phases' `td_build`, `td_view` and layout tools are
 meant to bring down.
+
+**These runs loaded the global `CLAUDE.md`**, before the runner excluded it. Following its knowledge-vault section,
+T03 tried a Bash search of the vault (its one failed call), and T09 and T10 read the vault and wrote notes into it
+through `td_execute` (9 and 10 of their calls). Re-run them before comparing call counts with a later phase.
