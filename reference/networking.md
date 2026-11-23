@@ -91,12 +91,16 @@ MIDI connects to hardware controllers, synthesizers, and DAWs.
 midi_in = base.create(midiinCHOP, 'midi_in')
 midi_in.par.id = 0                  # device ID from MIDI Device Mapper
 midi_in.par.active = True
-midi_in.par.simplified = True       # auto-create channels
 ```
 
-**Simplified mode** auto-creates channels for all incoming MIDI (recommended).
+**By default it makes a channel for every MIDI message it receives** (recommended), so leave that setting alone. Its
+name changed in 2025.33070:
 
-**Manual mode** parameters:
+- **Up to 2025.32820:** the **Simplified Output** toggle, `par.simplified`, on by default.
+- **From 2025.33070:** the **Mode** menu, `par.mode`, with `auto` (the default), `autohighf` and `manual`.
+  `par.simplified` still works there as another name for Mode, so `par.simplified = True` selects `autohighf`.
+
+**Manual mode** (Simplified Output off, or Mode `manual`) uses these parameters:
 | Parameter | Description |
 |-----------|-------------|
 | `notename` | Base name for note channels (e.g., `n`) |
