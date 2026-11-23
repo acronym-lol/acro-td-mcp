@@ -11,18 +11,17 @@ const ROUTE_CASES: Array<{ tool: string; args: Record<string, unknown>; route: s
   { tool: "td_health", args: {}, route: "GET /" },
   { tool: "td_execute", args: { code: "1+1", from_op: "/project1" }, route: "POST /api/exec", sent: { code: "1+1", from_op: "/project1" } },
   { tool: "td_op", args: { path: "/project1/noise1", all: true }, route: "GET /api/op", sent: { path: "/project1/noise1", all: "true" } },
-  { tool: "td_children", args: { path: "/project1", depth: 2, tags: "a,b" }, route: "GET /api/children", sent: { path: "/project1", depth: "2", tags: "a,b" } },
+  { tool: "td_children", args: { path: "/project1", depth: 2, tags: "a,b", type: "TOP", name: "n*", wires: true }, route: "GET /api/children", sent: { path: "/project1", depth: "2", tags: "a,b", type: "TOP", name: "n*", wires: "true" } },
   { tool: "td_get_par", args: { path: "/n", name: "tx" }, route: "GET /api/par", sent: { path: "/n", name: "tx" } },
   { tool: "td_set_par", args: { path: "/n", name: "tx", value: 2 }, route: "POST /api/par", sent: { path: "/n", name: "tx", value: 2 } },
   { tool: "td_view", args: { path: "/out1", size: "small", delay_frames: 3, pulse: ["/sim.reset"] }, route: "POST /api/view", sent: { path: "/out1", size: "small", delay_frames: 3, pulse: ["/sim.reset"] } },
   { tool: "td_values", args: { path: "/out1", grid: 2, compare_to: "/in1" }, route: "GET /api/values", sent: { path: "/out1", grid: "2", compare_to: "/in1" } },
   { tool: "td_panel_click", args: { path: "/p", u: 0.5, v: 0.25, clicks: 2, button: "right" }, route: "POST /api/panel/click", sent: { path: "/p", u: 0.5, v: 0.25, clickCount: 2, left: false, middle: false, right: true } },
-  { tool: "td_pane", args: {}, route: "GET /api/editor/pane" },
-  { tool: "td_selection", args: {}, route: "GET /api/editor/selection" },
-  { tool: "td_bounds", args: { path: "/n" }, route: "GET /api/bounds", sent: { path: "/n" } },
-  { tool: "td_layout", args: { path: "/project1" }, route: "GET /api/layout", sent: { path: "/project1" } },
+  { tool: "td_editor", args: {}, route: "GET /api/editor" },
+  { tool: "td_layout", args: { path: "/project1", space: [300, 200] }, route: "GET /api/layout", sent: { path: "/project1", space: "300,200" } },
+  { tool: "td_build", args: { parent: "/p", ops: [{ name: "n1", type: "noiseTOP", pars: { period: 2, amp: { expr: "1" } }, inputs: [null] }] }, route: "POST /api/build", sent: { parent: "/p", ops: [{ name: "n1", type: "noiseTOP", pars: { period: 2, amp: { expr: "1" } }, inputs: [null] }] } },
+  { tool: "td_arrange", args: { path: "/p", ops: ["a", "b"] }, route: "POST /api/arrange", sent: { path: "/p", ops: ["a", "b"] } },
   { tool: "td_errors", args: { path: "/project1", recurse: false }, route: "GET /api/errors", sent: { path: "/project1", recurse: "false" } },
-  { tool: "td_find_empty", args: { path: "/project1", w: 100, h: 50, margin: 10 }, route: "GET /api/find-empty", sent: { path: "/project1", w: "100", h: "50", margin: "10" } },
 ];
 
 describe("tools reach AcroMCP", () => {
@@ -144,8 +143,8 @@ describe("errors from TouchDesigner", () => {
   });
 
   test("replies are compact JSON", async () => {
-    h.td.route("GET /api/editor/selection", () => ({ body: { operators: [{ path: "/a", name: "a" }] } }));
-    const reply = await h.call("td_selection");
+    h.td.route("GET /api/editor", () => ({ body: { network: "/", selected: ["/a"] } }));
+    const reply = await h.call("td_editor");
     assert.equal(reply.isError, false);
     assert.ok(!reply.text.includes("\n"), reply.text);
     assert.doesNotThrow(() => JSON.parse(reply.text));

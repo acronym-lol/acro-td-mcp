@@ -34751,12 +34751,33 @@ var AcroMCPClient = class {
     if (all) params.set("all", "true");
     return this.request(`/api/op?${params}`);
   }
-  async getChildren(path2, depth, tags) {
+  async getChildren(path2, depth, tags, filters = {}) {
     const params = new URLSearchParams();
     if (path2) params.set("path", path2);
     if (depth !== void 0) params.set("depth", String(depth));
     if (tags) params.set("tags", tags);
+    if (filters.type) params.set("type", filters.type);
+    if (filters.name) params.set("name", filters.name);
+    if (filters.wires) params.set("wires", "true");
     return this.request(`/api/children?${params}`);
+  }
+  /** Create, set and wire operators in one call; see AcroMCP's _handleBuild. */
+  async build(parent, ops, arrange) {
+    const body = { parent, ops };
+    if (arrange !== void 0) body.arrange = arrange;
+    return this.request("/api/build", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+  }
+  /** Tidy a component's network, or just the named operators in it. */
+  async arrange(path2, ops) {
+    return this.request("/api/arrange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(ops?.length ? { path: path2, ops } : { path: path2 })
+    });
   }
   async getPar(path2, name) {
     const params = new URLSearchParams({ path: path2, name });
@@ -34807,19 +34828,15 @@ var AcroMCPClient = class {
       body: JSON.stringify(body)
     });
   }
-  async getPane() {
-    return this.request("/api/editor/pane");
+  /** The network editor the user is looking at: network, view, current operator, selection. */
+  async getEditor() {
+    return this.request("/api/editor");
   }
-  async getSelection() {
-    return this.request("/api/editor/selection");
-  }
-  async getBounds(path2) {
-    const params = new URLSearchParams({ path: path2 });
-    return this.request(`/api/bounds?${params}`);
-  }
-  async getLayout(path2) {
+  /** A component's children with positions; with `space`, also a clear spot of that size. */
+  async getLayout(path2, space) {
     const params = new URLSearchParams();
     if (path2) params.set("path", path2);
+    if (space) params.set("space", space.join(","));
     return this.request(`/api/layout?${params}`);
   }
   async getErrors(path2, recurse) {
@@ -34827,13 +34844,6 @@ var AcroMCPClient = class {
     if (path2) params.set("path", path2);
     if (recurse !== void 0) params.set("recurse", String(recurse));
     return this.request(`/api/errors?${params}`);
-  }
-  async findEmpty(path2, w, h, margin) {
-    const params = new URLSearchParams({ path: path2 });
-    if (w !== void 0) params.set("w", String(w));
-    if (h !== void 0) params.set("h", String(h));
-    if (margin !== void 0) params.set("margin", String(margin));
-    return this.request(`/api/find-empty?${params}`);
   }
 };
 
@@ -43193,12 +43203,12 @@ function fail(message) {
 var DEFAULT_REFERENCE_DIR = resolve2(dirname(fileURLToPath(import.meta.url)), "..", "reference");
 var VALID_TOPICS = ["operators", "rendering", "glsl", "patterns", "pops", "networking", "audio"];
 var VERSION = true ? "1.2.1" : "dev";
-var INSTRUCTIONS = `Tools for the running TouchDesigner (TD). td_guide has workflows and reference by topic; td_help has the official page for an operator or Python class.
+var INSTRUCTIONS = `Tools for the running TouchDesigner (TD). td_guide has workflows and reference; td_help has the official page for an operator or class.
 Traps:
-- Parameter names are the internal ones (resolutionw, not Resolution), and menus take the item name. td_op shows what's set; a wrong name gets the closest ones.
-- Check td_errors after building: a GLSL compile failure is only a warning on the TOP, and a failing Python callback is a script error. td_errors reports both, with the compile log.
+- Parameter names are the internal ones (resolutionw, not Resolution); menus take the item name. A wrong name gets the closest ones.
+- A GLSL compile failure is only a warning on the TOP, and a failing Python callback is a script error; td_errors reports both, with the compile log.
 - run(..., delayFrames=N) waits for the timeline to play; add delayRef=op('/ui') to run while it's paused. td_health shows whether it's playing.
-- New operators land at 0,0: place them with td_layout or td_find_empty, and move docked DATs with their host.`;
+- Operators made in Python land at 0,0; td_build places what it makes, td_arrange tidies. Writes report overlaps and new errors.`;
 var READS = { readOnlyHint: true };
 var WRITES = { readOnlyHint: false, destructiveHint: false };
 function createServer(client, options = {}) {
@@ -43262,7 +43272,7 @@ function createServer(client, options = {}) {
     "td_op",
     {
       title: "Inspect Operator",
-      description: "An operator's type, wires, flags, size, problems, and parameters changed from default, with any expressions. A component's custom parameters are always listed.",
+      description: "An operator's wires, flags, size, problems, custom parameters, and parameters changed from default.",
       inputSchema: {
         path: external_exports.string().describe("Operator path"),
         all: external_exports.boolean().optional().describe("List every parameter, not just changed ones")
@@ -43275,15 +43285,18 @@ function createServer(client, options = {}) {
     "td_children",
     {
       title: "List Children",
-      description: "Operators under a path, to a depth, optionally filtered by tag.",
+      description: "Operators under a path, filtered by type, name or tag; wires adds inputs, in signal order.",
       inputSchema: {
-        path: external_exports.string().optional().describe("Parent path; default '/'"),
-        depth: external_exports.number().optional().describe("Levels to search; default 1"),
-        tags: external_exports.string().optional().describe("Comma-separated tags to match")
+        path: external_exports.string().optional().describe("Default '/'"),
+        depth: external_exports.number().optional().describe("Default 1"),
+        type: external_exports.string().optional().describe("Family (TOP), type (noiseTOP) or part (glsl)"),
+        name: external_exports.string().optional().describe("Pattern, e.g. noise*"),
+        tags: external_exports.string().optional(),
+        wires: external_exports.boolean().optional()
       },
       annotations: READS
     },
-    async ({ path: path2, depth, tags }) => ok(await client.getChildren(path2, depth, tags))
+    async ({ path: path2, depth, tags, type, name, wires }) => ok(await client.getChildren(path2, depth, tags, { type, name, wires }))
   );
   server.registerTool(
     "td_get_par",
@@ -43368,44 +43381,59 @@ function createServer(client, options = {}) {
     }))
   );
   server.registerTool(
-    "td_pane",
+    "td_editor",
     {
-      title: "Get Pane State",
-      description: "The network editor's network, position and zoom.",
+      title: "Network Editor",
+      description: "What the user's network editor shows: network, view, current and selected operators.",
       inputSchema: {},
       annotations: READS
     },
-    async () => ok(await client.getPane())
-  );
-  server.registerTool(
-    "td_selection",
-    {
-      title: "Get Selection",
-      description: "Operators selected in the network editor.",
-      inputSchema: {},
-      annotations: READS
-    },
-    async () => ok(await client.getSelection())
-  );
-  server.registerTool(
-    "td_bounds",
-    {
-      title: "Get Bounds",
-      description: "An operator's position and size in its network, with its docked operators.",
-      inputSchema: { path: external_exports.string().describe("Operator path") },
-      annotations: READS
-    },
-    async ({ path: path2 }) => ok(await client.getBounds(path2))
+    async () => ok(await client.getEditor())
   );
   server.registerTool(
     "td_layout",
     {
       title: "Get Layout",
-      description: "A component's children with positions and sizes. Check before placing operators.",
-      inputSchema: { path: external_exports.string().optional().describe("Component path; default '/'") },
+      description: "A COMP's children with positions and sizes; space finds a clear spot.",
+      inputSchema: {
+        path: external_exports.string().optional().describe("Default '/'"),
+        space: external_exports.array(external_exports.number()).optional().describe("[width, height]")
+      },
       annotations: READS
     },
-    async ({ path: path2 }) => ok(await client.getLayout(path2))
+    async ({ path: path2, space }) => ok(await client.getLayout(path2, space))
+  );
+  server.registerTool(
+    "td_build",
+    {
+      title: "Build Operators",
+      description: "Create, set and wire operators in one call, placed tidily. Checked before anything changes; an existing operator with that name is updated, so re-running is safe.",
+      inputSchema: {
+        parent: external_exports.string().describe("COMP to build in"),
+        ops: external_exports.array(external_exports.object({
+          name: external_exports.string(),
+          type: external_exports.string().optional().describe("e.g. noiseTOP"),
+          pars: external_exports.record(external_exports.string(), external_exports.unknown()).optional().describe("Values, or {expr} or {bind}"),
+          inputs: external_exports.array(external_exports.string().nullable()).optional().describe("In order; [] disconnects"),
+          at: external_exports.array(external_exports.number()).optional().describe("[x, y]")
+        }))
+      },
+      annotations: WRITES
+    },
+    async ({ parent, ops }) => ok(await client.build(parent, ops))
+  );
+  server.registerTool(
+    "td_arrange",
+    {
+      title: "Arrange Network",
+      description: "Tidy a COMP's network, or just the named operators: wires left to right, no overlaps.",
+      inputSchema: {
+        path: external_exports.string().describe("COMP path"),
+        ops: external_exports.array(external_exports.string()).optional().describe("Only these")
+      },
+      annotations: { ...WRITES, idempotentHint: true }
+    },
+    async ({ path: path2, ops }) => ok(await client.arrange(path2, ops))
   );
   server.registerTool(
     "td_errors",
@@ -43413,33 +43441,18 @@ function createServer(client, options = {}) {
       title: "Check Errors",
       description: "Errors, warnings, script errors and shader compile errors at a path and below.",
       inputSchema: {
-        path: external_exports.string().optional().describe("Operator path; default '/'"),
-        recurse: external_exports.boolean().optional().describe("Include everything below; default true")
+        path: external_exports.string().optional().describe("Default '/'"),
+        recurse: external_exports.boolean().optional().describe("Default true")
       },
       annotations: READS
     },
     async ({ path: path2, recurse }) => ok(await client.getErrors(path2, recurse))
   );
   server.registerTool(
-    "td_find_empty",
-    {
-      title: "Find Empty Area",
-      description: "A clear spot in a component for new operators of a given size.",
-      inputSchema: {
-        path: external_exports.string().describe("Component path"),
-        w: external_exports.number().optional().describe("Width; default 300"),
-        h: external_exports.number().optional().describe("Height; default 200"),
-        margin: external_exports.number().optional().describe("Gap; default 50")
-      },
-      annotations: READS
-    },
-    async ({ path: path2, w, h, margin }) => ok(await client.findEmpty(path2, w, h, margin))
-  );
-  server.registerTool(
     "td_guide",
     {
       title: "TD Guide",
-      description: "TouchDesigner workflows and reference; no topic gives the main guide. patterns covers layout, debugging and feedback; networking covers OSC, MIDI, DMX and NDI.",
+      description: "TouchDesigner workflows and reference; no topic gives the main guide.",
       inputSchema: { topic: external_exports.enum(VALID_TOPICS).optional().describe("Omit for the main guide") },
       annotations: READS
     },

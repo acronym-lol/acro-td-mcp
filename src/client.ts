@@ -148,10 +148,10 @@ export interface OpInfo {
 }
 
 export interface ChildInfo {
-  name: string;
   path: string;
   type: string;
-  family: string;
+  /** With `wires`: each input's name (or path, if in another network); null for an open one. */
+  inputs?: Array<string | null>;
 }
 
 export interface ChildrenResult {
@@ -205,60 +205,47 @@ export interface PanelClickResult {
   clickCount: number;
 }
 
-export interface PaneInfo {
-  networkPath: string;
-  x: number;
-  y: number;
-  zoom: number;
-  name: string;
-}
-
-export interface PaneResult {
-  pane: PaneInfo | null;
-}
-
-export interface SelectionResult {
-  operators: Array<{
-    path: string;
-    name: string;
-    type: string;
-    family: string;
-  }>;
-}
-
-export interface BoundsResult {
-  path: string;
-  name: string;
-  bounds: {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-    docked: Array<{
-      name: string;
-      path: string;
-      x: number;
-      y: number;
-      width: number;
-      height: number;
-    }>;
-  };
+export interface EditorResult {
+  /** The network shown, or null with no network editor open. */
+  network: string | null;
+  x?: number;
+  y?: number;
+  zoom?: number;
+  pane?: string;
+  current?: string | null;
+  selected?: string[];
 }
 
 export interface LayoutChild {
   name: string;
-  path: string;
   type: string;
-  family: string;
   x: number;
   y: number;
-  width: number;
-  height: number;
+  w: number;
+  h: number;
+  /** The host's name, for a docked operator. */
+  dock?: string;
 }
 
 export interface LayoutResult {
   path: string;
   children: LayoutChild[];
+  /** With `space`: the lower-left corner of a clear area that size. */
+  empty?: [number, number];
+}
+
+/** One operator for td_build. */
+export interface BuildOp {
+  name: string;
+  /** e.g. noiseTOP; leave out to update an operator that exists. */
+  type?: string;
+  /** Values, or {expr: "..."} / {bind: "..."}. */
+  pars?: Record<string, unknown>;
+  /** Sources by name or path, in input order; null leaves one open; [] disconnects all. */
+  inputs?: Array<string | null>;
+  /** [x, y] */
+  at?: number[];
+  comment?: string;
 }
 
 export interface ErrorEntry {
@@ -275,10 +262,6 @@ export interface ErrorsResult {
   errors: ErrorEntry[];
 }
 
-export interface FindEmptyResult {
-  path: string;
-  position: { x: number; y: number };
-}
 
 // --- Client ---
 
@@ -485,13 +468,37 @@ export class AcroMCPClient {
   }
 
   async getChildren(
-    path?: string, depth?: number, tags?: string
+    path?: string, depth?: number, tags?: string,
+    filters: { type?: string; name?: string; wires?: boolean } = {}
   ): Promise<ChildrenResult> {
     const params = new URLSearchParams();
     if (path) params.set("path", path);
     if (depth !== undefined) params.set("depth", String(depth));
     if (tags) params.set("tags", tags);
+    if (filters.type) params.set("type", filters.type);
+    if (filters.name) params.set("name", filters.name);
+    if (filters.wires) params.set("wires", "true");
     return this.request(`/api/children?${params}`) as Promise<ChildrenResult>;
+  }
+
+  /** Create, set and wire operators in one call; see AcroMCP's _handleBuild. */
+  async build(parent: string, ops: BuildOp[], arrange?: boolean): Promise<Record<string, unknown>> {
+    const body: Record<string, unknown> = { parent, ops };
+    if (arrange !== undefined) body.arrange = arrange;
+    return this.request("/api/build", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }) as Promise<Record<string, unknown>>;
+  }
+
+  /** Tidy a component's network, or just the named operators in it. */
+  async arrange(path: string, ops?: string[]): Promise<Record<string, unknown>> {
+    return this.request("/api/arrange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(ops?.length ? { path, ops } : { path }),
+    }) as Promise<Record<string, unknown>>;
   }
 
   async getPar(path: string, name: string): Promise<ParResult> {
@@ -556,22 +563,16 @@ export class AcroMCPClient {
     }) as Promise<PanelClickResult>;
   }
 
-  async getPane(): Promise<PaneResult> {
-    return this.request("/api/editor/pane") as Promise<PaneResult>;
+  /** The network editor the user is looking at: network, view, current operator, selection. */
+  async getEditor(): Promise<EditorResult> {
+    return this.request("/api/editor") as Promise<EditorResult>;
   }
 
-  async getSelection(): Promise<SelectionResult> {
-    return this.request("/api/editor/selection") as Promise<SelectionResult>;
-  }
-
-  async getBounds(path: string): Promise<BoundsResult> {
-    const params = new URLSearchParams({ path });
-    return this.request(`/api/bounds?${params}`) as Promise<BoundsResult>;
-  }
-
-  async getLayout(path?: string): Promise<LayoutResult> {
+  /** A component's children with positions; with `space`, also a clear spot of that size. */
+  async getLayout(path?: string, space?: number[]): Promise<LayoutResult> {
     const params = new URLSearchParams();
     if (path) params.set("path", path);
+    if (space) params.set("space", space.join(","));
     return this.request(`/api/layout?${params}`) as Promise<LayoutResult>;
   }
 
@@ -582,13 +583,4 @@ export class AcroMCPClient {
     return this.request(`/api/errors?${params}`) as Promise<ErrorsResult>;
   }
 
-  async findEmpty(
-    path: string, w?: number, h?: number, margin?: number
-  ): Promise<FindEmptyResult> {
-    const params = new URLSearchParams({ path });
-    if (w !== undefined) params.set("w", String(w));
-    if (h !== undefined) params.set("h", String(h));
-    if (margin !== undefined) params.set("margin", String(margin));
-    return this.request(`/api/find-empty?${params}`) as Promise<FindEmptyResult>;
-  }
 }

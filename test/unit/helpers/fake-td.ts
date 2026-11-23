@@ -54,12 +54,11 @@ function defaultRoutes(): Map<string, Route> {
     ["POST /api/view", (r) => ({ body: { path: (r.body as any).path, type: "nullTOP", image: [1, 1], res: [64, 64], format: "jpg", data: FAKE_IMAGE } })],
     ["GET /api/view/result", ok({ path: "/p", type: "containerCOMP", image: [4, 3], format: "png", data: FAKE_IMAGE })],
     ["GET /api/values", (r) => ({ body: { path: r.query.path, type: "nullTOP", res: [64, 64], mean: [0.5, 0.5, 0.5, 1] } })],
-    ["GET /api/editor/pane", ok({ pane: null })],
-    ["GET /api/editor/selection", ok({ operators: [] })],
-    ["GET /api/bounds", (r) => ({ body: { path: r.query.path, name: "n", bounds: { x: 0, y: 0, width: 1, height: 1, docked: [] } } })],
+    ["GET /api/editor", ok({ network: "/", x: 0, y: 0, zoom: 1, pane: "pane1", current: null, selected: [] })],
+    ["POST /api/build", (r) => ({ body: { parent: (r.body as any).parent, created: (r.body as any).ops.map((o: any) => o.name) } })],
+    ["POST /api/arrange", (r) => ({ body: { path: (r.body as any).path, arranged: 0 } })],
     ["GET /api/layout", (r) => ({ body: { path: r.query.path ?? "/", children: [] } })],
     ["GET /api/errors", (r) => ({ body: { path: r.query.path ?? "/", count: 0, errors: [] } })],
-    ["GET /api/find-empty", (r) => ({ body: { path: r.query.path, position: { x: 0, y: 0 } } })],
     ["POST /api/panel/click", (r) => ({ body: { ok: true, path: (r.body as any).path, u: (r.body as any).u, v: (r.body as any).v, clickCount: 1 } })],
   ]);
 }

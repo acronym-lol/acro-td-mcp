@@ -59,7 +59,7 @@ describe("tools/list", () => {
 
   test("tools that change TouchDesigner say so", () => {
     const writes = tools.filter((t) => t.annotations?.readOnlyHint === false).map((t) => t.name).sort();
-    assert.deepEqual(writes, ["td_execute", "td_panel_click", "td_set_par"]);
+    assert.deepEqual(writes, ["td_arrange", "td_build", "td_execute", "td_panel_click", "td_set_par"]);
   });
 
   test("the instructions point at the guide and stay short", () => {

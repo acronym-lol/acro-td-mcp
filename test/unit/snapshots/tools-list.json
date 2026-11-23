@@ -1,5 +1,5 @@
 {
-  "instructions": "Tools for the running TouchDesigner (TD). td_guide has workflows and reference by topic; td_help has the official page for an operator or Python class.\nTraps:\n- Parameter names are the internal ones (resolutionw, not Resolution), and menus take the item name. td_op shows what's set; a wrong name gets the closest ones.\n- Check td_errors after building: a GLSL compile failure is only a warning on the TOP, and a failing Python callback is a script error. td_errors reports both, with the compile log.\n- run(..., delayFrames=N) waits for the timeline to play; add delayRef=op('/ui') to run while it's paused. td_health shows whether it's playing.\n- New operators land at 0,0: place them with td_layout or td_find_empty, and move docked DATs with their host.",
+  "instructions": "Tools for the running TouchDesigner (TD). td_guide has workflows and reference; td_help has the official page for an operator or class.\nTraps:\n- Parameter names are the internal ones (resolutionw, not Resolution); menus take the item name. A wrong name gets the closest ones.\n- A GLSL compile failure is only a warning on the TOP, and a failing Python callback is a script error; td_errors reports both, with the compile log.\n- run(..., delayFrames=N) waits for the timeline to play; add delayRef=op('/ui') to run while it's paused. td_health shows whether it's playing.\n- Operators made in Python land at 0,0; td_build places what it makes, td_arrange tidies. Writes report overlaps and new errors.",
   "tools": [
     {
       "name": "td_health",
@@ -65,7 +65,7 @@
     {
       "name": "td_op",
       "title": "Inspect Operator",
-      "description": "An operator's type, wires, flags, size, problems, and parameters changed from default, with any expressions. A component's custom parameters are always listed.",
+      "description": "An operator's wires, flags, size, problems, custom parameters, and parameters changed from default.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -93,21 +93,31 @@
     {
       "name": "td_children",
       "title": "List Children",
-      "description": "Operators under a path, to a depth, optionally filtered by tag.",
+      "description": "Operators under a path, filtered by type, name or tag; wires adds inputs, in signal order.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "path": {
-            "description": "Parent path; default '/'",
+            "description": "Default '/'",
             "type": "string"
           },
           "depth": {
-            "description": "Levels to search; default 1",
+            "description": "Default 1",
             "type": "number"
           },
-          "tags": {
-            "description": "Comma-separated tags to match",
+          "type": {
+            "description": "Family (TOP), type (noiseTOP) or part (glsl)",
             "type": "string"
+          },
+          "name": {
+            "description": "Pattern, e.g. noise*",
+            "type": "string"
+          },
+          "tags": {
+            "type": "string"
+          },
+          "wires": {
+            "type": "boolean"
           }
         },
         "$schema": "http://json-schema.org/draft-07/schema#"
@@ -314,52 +324,12 @@
       }
     },
     {
-      "name": "td_pane",
-      "title": "Get Pane State",
-      "description": "The network editor's network, position and zoom.",
+      "name": "td_editor",
+      "title": "Network Editor",
+      "description": "What the user's network editor shows: network, view, current and selected operators.",
       "inputSchema": {
         "type": "object",
         "properties": {},
-        "$schema": "http://json-schema.org/draft-07/schema#"
-      },
-      "annotations": {
-        "readOnlyHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
-      }
-    },
-    {
-      "name": "td_selection",
-      "title": "Get Selection",
-      "description": "Operators selected in the network editor.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {},
-        "$schema": "http://json-schema.org/draft-07/schema#"
-      },
-      "annotations": {
-        "readOnlyHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
-      }
-    },
-    {
-      "name": "td_bounds",
-      "title": "Get Bounds",
-      "description": "An operator's position and size in its network, with its docked operators.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "path": {
-            "type": "string",
-            "description": "Operator path"
-          }
-        },
-        "required": [
-          "path"
-        ],
         "$schema": "http://json-schema.org/draft-07/schema#"
       },
       "annotations": {
@@ -372,19 +342,128 @@
     {
       "name": "td_layout",
       "title": "Get Layout",
-      "description": "A component's children with positions and sizes. Check before placing operators.",
+      "description": "A COMP's children with positions and sizes; space finds a clear spot.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "path": {
-            "description": "Component path; default '/'",
+            "description": "Default '/'",
             "type": "string"
+          },
+          "space": {
+            "description": "[width, height]",
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
           }
         },
         "$schema": "http://json-schema.org/draft-07/schema#"
       },
       "annotations": {
         "readOnlyHint": true
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "td_build",
+      "title": "Build Operators",
+      "description": "Create, set and wire operators in one call, placed tidily. Checked before anything changes; an existing operator with that name is updated, so re-running is safe.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "parent": {
+            "type": "string",
+            "description": "COMP to build in"
+          },
+          "ops": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "type": {
+                  "description": "e.g. noiseTOP",
+                  "type": "string"
+                },
+                "pars": {
+                  "description": "Values, or {expr} or {bind}",
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                "inputs": {
+                  "description": "In order; [] disconnects",
+                  "type": "array",
+                  "items": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "at": {
+                  "description": "[x, y]",
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  }
+                }
+              },
+              "required": [
+                "name"
+              ]
+            }
+          }
+        },
+        "required": [
+          "parent",
+          "ops"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "td_arrange",
+      "title": "Arrange Network",
+      "description": "Tidy a COMP's network, or just the named operators: wires left to right, no overlaps.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "COMP path"
+          },
+          "ops": {
+            "description": "Only these",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true
       },
       "execution": {
         "taskSupport": "forbidden"
@@ -398,11 +477,11 @@
         "type": "object",
         "properties": {
           "path": {
-            "description": "Operator path; default '/'",
+            "description": "Default '/'",
             "type": "string"
           },
           "recurse": {
-            "description": "Include everything below; default true",
+            "description": "Default true",
             "type": "boolean"
           }
         },
@@ -416,45 +495,9 @@
       }
     },
     {
-      "name": "td_find_empty",
-      "title": "Find Empty Area",
-      "description": "A clear spot in a component for new operators of a given size.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "path": {
-            "type": "string",
-            "description": "Component path"
-          },
-          "w": {
-            "description": "Width; default 300",
-            "type": "number"
-          },
-          "h": {
-            "description": "Height; default 200",
-            "type": "number"
-          },
-          "margin": {
-            "description": "Gap; default 50",
-            "type": "number"
-          }
-        },
-        "required": [
-          "path"
-        ],
-        "$schema": "http://json-schema.org/draft-07/schema#"
-      },
-      "annotations": {
-        "readOnlyHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
-      }
-    },
-    {
       "name": "td_guide",
       "title": "TD Guide",
-      "description": "TouchDesigner workflows and reference; no topic gives the main guide. patterns covers layout, debugging and feedback; networking covers OSC, MIDI, DMX and NDI.",
+      "description": "TouchDesigner workflows and reference; no topic gives the main guide.",
       "inputSchema": {
         "type": "object",
         "properties": {

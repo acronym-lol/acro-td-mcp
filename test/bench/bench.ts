@@ -33,8 +33,8 @@ const pct = (xs: number[], p: number) => { const s = [...xs].sort((a, b) => a - 
 const round = (x: number, d = 3) => Math.round(x * 10 ** d) / 10 ** d;
 
 // Tools that only read; their latency is gated. td_set_par is timed but not gated.
-const READS = new Set(["td_health", "td_op", "td_children", "td_get_par", "td_errors", "td_layout", "td_bounds",
-  "td_find_empty", "td_view", "td_values", "td_guide"]);
+const READS = new Set(["td_health", "td_op", "td_children", "td_get_par", "td_errors", "td_layout",
+  "td_view", "td_values", "td_guide"]);
 
 function cases(s: string): [string, Record<string, unknown>][] {
   return [
@@ -46,8 +46,6 @@ function cases(s: string): [string, Record<string, unknown>][] {
     ["td_set_par", { path: `${s}/noise1`, name: "period", value: 2 }],
     ["td_errors", { path: s }],
     ["td_layout", { path: s }],
-    ["td_bounds", { path: s }],
-    ["td_find_empty", { path: s }],
     ["td_view", { path: `${s}/out1`, size: "small" }],
     ["td_values", { path: `${s}/out1` }],
     ["td_guide", { topic: "operators" }],

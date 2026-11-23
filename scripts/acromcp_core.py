@@ -331,6 +331,231 @@ def find_empty_area(all_bounds, w, h, start_x=0, start_y=0, margin=50):
 
 
 # -----------------------------------------------------------------------------
+# Tidy layout (td_build, td_arrange, the check after writes)
+# -----------------------------------------------------------------------------
+
+LAYOUT_GAP_X = 70     # between columns
+LAYOUT_GAP_Y = 40     # between operators in a column
+DOCK_GAP = 30         # from a host's bottom down to its docked row, as TouchDesigner places them
+DOCK_SPACE = 30       # between docked operators in that row
+STRAY_DOCK = 200      # a docked operator farther than this from its host's box is stray
+
+
+def dock_offsets(docks):
+    """
+    Where docked operators go relative to their host's lower-left corner: a row under the
+    host, as TouchDesigner places a GLSL TOP's DATs (PROBES.md, Layout). `docks` is
+    [(id, width, height)]; returns {id: (dx, dy)}.
+    """
+    out, x = {}, 0
+    for did, w, h in docks:
+        out[did] = (x, -DOCK_GAP - h)
+        x += w + DOCK_SPACE
+    return out
+
+
+def _block(node):
+    """The width and height a node takes with its docked row under it."""
+    docks = node.get('docked') or []
+    if not docks:
+        return node['w'], node['h']
+    row_w = sum(d['w'] for d in docks) + DOCK_SPACE * (len(docks) - 1)
+    return max(node['w'], row_w), node['h'] + DOCK_GAP + max(d['h'] for d in docks)
+
+
+def _reading_order(node):
+    """Top to bottom, then left to right, by where a node is now."""
+    return (-(node['y'] + node['h']), node['x'])
+
+
+def layout(nodes, edges, origin=(0, 0), gap_x=LAYOUT_GAP_X, gap_y=LAYOUT_GAP_Y, row_width=None):
+    """
+    Positions for a tidy network.
+
+    Wired operators form columns, left to right in wire order, each column ordered to cut
+    crossing wires, and each operator level with its inputs where there's room. Separate
+    wired groups stack downward; unwired operators fill rows under them. Docked operators
+    sit in a row under their host.
+
+    `nodes` is [{'id', 'w', 'h', 'x', 'y', 'docked': [{'id', 'w', 'h'}]}], with x and y the
+    current lower-left corner (used only to keep the existing reading order); `edges` is
+    [(from_id, to_id)]. Returns {id: (x, y)}, lower-left corners for every node and docked
+    operator, with the layout's top-left corner at `origin`.
+    """
+    by_id = {n['id']: n for n in nodes}
+    preds = {i: [] for i in by_id}
+    succs = {i: [] for i in by_id}
+    for a, b in edges:
+        if a in by_id and b in by_id and a != b and a not in preds[b]:
+            preds[b].append(a)
+            succs[a].append(b)
+    size = {i: _block(n) for i, n in by_id.items()}
+    order = sorted(by_id, key=lambda i: _reading_order(by_id[i]))
+
+    # Wired groups (connected components), top-most first
+    groups, seen = [], set()
+    for start in order:
+        if start in seen or not (preds[start] or succs[start]):
+            continue
+        group, stack = [], [start]
+        seen.add(start)
+        while stack:
+            c = stack.pop()
+            group.append(c)
+            for nb in preds[c] + succs[c]:
+                if nb not in seen:
+                    seen.add(nb)
+                    stack.append(nb)
+        groups.append(sorted(group, key=order.index))
+
+    tops = {}  # id -> (left, top) of its block; tops go negative downward
+    top = 0.0
+    for group in groups:
+        placed, height = _layout_group(group, preds, succs, size, gap_x, gap_y)
+        for i, (x, t) in placed.items():
+            tops[i] = (x, top + t)
+        top -= height + gap_y * 2
+
+    loose = [i for i in order if not (preds[i] or succs[i])]
+    if loose:
+        width = row_width or max([x + size[i][0] for i, (x, _) in tops.items()] + [1200])
+        x, row_h = 0.0, 0.0
+        for i in loose:
+            w, h = size[i]
+            if x > 0 and x + w > width:
+                top -= row_h + gap_y
+                x, row_h = 0.0, 0.0
+            tops[i] = (x, top)
+            x += w + gap_x
+            row_h = max(row_h, h)
+
+    ox, oy = origin
+    out = {}
+    for i, (left, t) in tops.items():
+        n = by_id[i]
+        hx, hy = ox + left, oy + t - n['h']
+        out[i] = (int(round(hx)), int(round(hy)))
+        docks = [(d['id'], d['w'], d['h']) for d in n.get('docked') or []]
+        for did, (dx, dy) in dock_offsets(docks).items():
+            out[did] = (int(round(hx + dx)), int(round(hy + dy)))
+    return out
+
+
+def _layers(group, preds, succs):
+    """Each node's column: the longest wire path to it. A loop is broken where it's entered first."""
+    members = set(group)
+    waiting = {i: sum(1 for p in preds[i] if p in members) for i in group}
+    layer, queue = {}, [i for i in group if waiting[i] == 0]
+    while len(layer) < len(group):
+        if not queue:
+            # Only loops are left: start one at the node with the fewest unplaced inputs
+            rest = [i for i in group if i not in layer]
+            queue = [min(rest, key=lambda i: (sum(1 for p in preds[i] if p not in layer), group.index(i)))]
+        i = queue.pop(0)
+        if i in layer:
+            continue
+        layer[i] = max([layer[p] + 1 for p in preds[i] if p in layer] or [0])
+        for s in succs[i]:
+            if s in members and s not in layer:
+                waiting[s] -= 1
+                if waiting[s] <= 0:
+                    queue.append(s)
+    return layer
+
+
+def _layout_group(group, preds, succs, size, gap_x, gap_y):
+    """Columns for one wired group: returns ({id: (left, top)}, height)."""
+    layer = _layers(group, preds, succs)
+    cols = [[] for _ in range(max(layer.values()) + 1)]
+    for i in group:  # group is in reading order, the starting order in each column
+        cols[layer[i]].append(i)
+
+    def rank():
+        return {i: (k + 0.5) / len(col) for col in cols for k, i in enumerate(col)}
+
+    # Barycentre sweeps: order each column by where its inputs (then outputs) sit
+    for _ in range(4):
+        for k in range(1, len(cols)):
+            r = rank()
+            cols[k].sort(key=lambda i: sum(r[p] for p in preds[i]) / len(preds[i]) if preds[i] else r[i])
+        for k in range(len(cols) - 2, -1, -1):
+            r = rank()
+            cols[k].sort(key=lambda i: sum(r[s] for s in succs[i]) / len(succs[i]) if succs[i] else r[i])
+
+    placed, x, bottom = {}, 0.0, 0.0
+    for col in cols:
+        prev_bottom = None
+        for i in col:
+            w, h = size[i]
+            inputs = [placed[p][1] for p in preds[i] if p in placed]
+            t = sum(inputs) / len(inputs) if inputs else (0.0 if prev_bottom is None else prev_bottom - gap_y)
+            if prev_bottom is not None:
+                t = min(t, prev_bottom - gap_y)
+            placed[i] = (x, t)
+            prev_bottom = t - h
+            bottom = min(bottom, prev_bottom)
+        x += max(size[i][0] for i in col) + gap_x
+    return placed, -bottom
+
+
+def wire_order(ids, edges):
+    """
+    Each id's place in signal order: sources first, then what they feed, keeping the given
+    order among equals. Loops don't stop it. Returns {id: rank}.
+    """
+    preds = {i: [] for i in ids}
+    succs = {i: [] for i in ids}
+    for a, b in edges:
+        if a in preds and b in preds and a != b:
+            preds[b].append(a)
+            succs[a].append(b)
+    given = {i: k for k, i in enumerate(ids)}
+    layer = _layers(list(ids), preds, succs)
+    ranked = sorted(ids, key=lambda i: (layer[i], given[i]))
+    return {i: k for k, i in enumerate(ranked)}
+
+
+def tidy_report(items, watch=None, stray=STRAY_DOCK, limit=8):
+    """
+    What's untidy in one network, for the check after a write. `items` is
+    [{'name', 'x', 'y', 'w', 'h', 'dock': the host's name or None}]. With `watch` (the
+    names a write made or moved), only problems that involve them. Returns only the
+    non-empty keys: overlaps (pairs of names), at_origin (watched operators left at 0,0
+    beside others), stray_docks (docked operators far from their host).
+    """
+    boxes = {it['name']: it for it in items}
+    watched = [n for n in (boxes if watch is None else watch) if n in boxes]
+    box = lambda it: {'x': it['x'], 'y': it['y'], 'width': it['w'], 'height': it['h']}
+    overlaps, seen = [], set()
+    for a in watched:
+        for b, other in boxes.items():
+            pair = tuple(sorted((a, b)))
+            if b == a or pair in seen:
+                continue
+            seen.add(pair)
+            if check_overlap(box(boxes[a]), box(other)):
+                overlaps.append(list(pair))
+    # Left at 0,0 only means something for operators a write just made
+    at_origin = [n for n in watched if watch is not None and len(boxes) > 1
+                 and boxes[n]['x'] == 0 and boxes[n]['y'] == 0 and not boxes[n].get('dock')]
+    stray_docks = []
+    for n in (boxes if watch is None else set(watched) | {it['name'] for it in items if it.get('dock') in watched}):
+        it = boxes[n]
+        host = boxes.get(it.get('dock') or '')
+        if host is None:
+            continue
+        gap_x = max(host['x'] - (it['x'] + it['w']), it['x'] - (host['x'] + host['w']), 0)
+        gap_y = max(host['y'] - (it['y'] + it['h']), it['y'] - (host['y'] + host['h']), 0)
+        if max(gap_x, gap_y) > stray:
+            stray_docks.append(n)
+    out = {}
+    for key, found in (('overlaps', overlaps), ('at_origin', sorted(at_origin)), ('stray_docks', sorted(stray_docks))):
+        if found:
+            out[key] = found[:limit]
+    return out
+
+
+# -----------------------------------------------------------------------------
 # Running code (td_execute)
 # -----------------------------------------------------------------------------
 

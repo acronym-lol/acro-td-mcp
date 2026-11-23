@@ -144,12 +144,11 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             ('POST', '/api/view'):          self._handleView,
             ('GET', '/api/view/result'):    self._handleViewResult,
             ('GET', '/api/values'):         self._handleValues,
-            ('GET', '/api/editor/pane'):        self._handleEditorPane,
-            ('GET', '/api/editor/selection'):   self._handleEditorSelection,
-            ('GET', '/api/bounds'):     self._handleBounds,
+            ('GET', '/api/editor'):     self._handleEditor,
             ('GET', '/api/layout'):     self._handleLayout,
+            ('POST', '/api/build'):     self._handleBuild,
+            ('POST', '/api/arrange'):   self._handleArrange,
             ('GET', '/api/errors'):     self._handleErrors,
-            ('GET', '/api/find-empty'): self._handleFindEmpty,
             ('POST', '/api/panel/click'): self._handlePanelClick,
         }
 
@@ -404,7 +403,7 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         stderr_capture = StringIO()
         old_stdout, old_stderr = sys.stdout, sys.stderr
 
-        following = self._followBegin()
+        scanning = self._scanBegin()
         try:
             sys.stdout = stdout_capture
             sys.stderr = stderr_capture
@@ -425,11 +424,12 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         finally:
             sys.stdout = old_stdout
             sys.stderr = old_stderr
-            if following:
-                self._followEnd()
         for name, captured in (('stdout', stdout_capture), ('stderr', stderr_capture)):
             if captured.getvalue():
                 reply[name] = captured.getvalue()
+        check = self._afterWrite(self._scanEnd() if scanning else [])
+        if check and reply.get('success') is not False:
+            reply['check'] = check
         return self._jsonResponse(response, 400 if reply.get('success') is False else 200, reply)
 
     def _serialize(self, value):
@@ -531,29 +531,44 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
 
     def _handleChildren(self, request, response):
         path = self._getQueryParam(request, 'path', '/')
-        depth = int(self._getQueryParam(request, 'depth', '1'))
+        try:
+            depth = int(self._getQueryParam(request, 'depth', '1'))
+        except ValueError:
+            raise ApiError(400, 'depth must be a whole number')
         tags_str = self._getQueryParam(request, 'tags')
+        kind = (self._getQueryParam(request, 'type') or '').strip()
+        name = self._getQueryParam(request, 'name')
+        wires = str(self._getQueryParam(request, 'wires', 'false')).lower() == 'true'
 
         target = self._op(path)
-
         kwargs = {'maxDepth': depth}
         if tags_str:
             kwargs['tags'] = [t.strip() for t in tags_str.split(',')]
-
+        if name:
+            kwargs['name'] = name  # TouchDesigner patterns: * and ?
         children = target.findChildren(**kwargs)
-        child_list = []
-        for child in children:
-            child_list.append({
-                'name': child.name,
-                'path': child.path,
-                'type': child.OPType,
-                'family': child.family,
-            })
+        if kind:
+            # A family (TOP), an exact type (noiseTOP), or part of one (glsl)
+            children = [c for c in children if c.family == kind.upper() or kind.lower() in c.OPType.lower()]
 
-        return self._jsonResponse(response, 200, {
-            'path': target.path,
-            'children': child_list,
-        })
+        def short(o, base):
+            return o.name if o.parent() == base else o.path
+
+        if wires:
+            # Signal order: sources first, so a chain reads left to right
+            ids = {c.id for c in children}
+            edges = [(i.id, c.id) for c in children for i in c.inputs if i is not None and i.id in ids]
+            rank = core.wire_order([c.id for c in children], edges)
+            children = sorted(children, key=lambda c: rank[c.id])
+        listed = []
+        for c in children:
+            entry = {'path': c.path, 'type': c.OPType}
+            if wires:
+                inputs = [short(i, c.parent()) if i is not None else None for i in c.inputs]
+                if inputs:
+                    entry['inputs'] = inputs
+            listed.append(entry)
+        return self._jsonResponse(response, 200, {'path': target.path, 'children': listed})
 
     def _handleGetPar(self, request, response):
         target = self._op(self._getQueryParam(request, 'path'))
@@ -577,13 +592,69 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
 
         with core.undo_block(ui.undo, self._undoName('td_set_par'), self._undoOn(body)):
             par.val = value
-        if self._followOn():
-            self._followLater([target])
-        return self._jsonResponse(response, 200, {
-            'ok': True,
-            'name': par.name,
-            'value': par.eval(),
-        })
+        reply = {'ok': True, 'name': par.name, 'value': par.eval()}
+        check = self._afterWrite([], [target])
+        if check:
+            reply['check'] = check
+        return self._jsonResponse(response, 200, reply)
+
+    # -------------------------------------------------------------------------
+    # The check after writes
+    # -------------------------------------------------------------------------
+
+    # Families cooked straight after a write, so their errors show in the same reply
+    COOK_AFTER_WRITE = ('TOP', 'CHOP', 'SOP', 'POP', 'DAT')
+
+    def _layoutItem(self, o):
+        dock = o.dock if o.dock is not None and o.dock.parent() == o.parent() else None
+        return {'name': o.name, 'x': o.nodeX, 'y': o.nodeY, 'w': o.nodeWidth, 'h': o.nodeHeight,
+                'dock': dock.name if dock is not None else None}
+
+    def _tidyCheck(self, made, changed=()):
+        """
+        After a write, for the operators it made or changed: overlaps, operators left at
+        0,0 and docked operators far from their host in their networks, and their errors
+        (new ones are cooked first, so errors show now rather than next frame).
+        None when there's nothing to say.
+        """
+        own = self.ownerComp.path
+        touched, seen = [], set()
+        for o in list(made) + list(changed):
+            if (o is None or not o.valid or o.id in seen or o.parent() is None
+                    or core.follow_skipped(o.path, own)):
+                continue
+            seen.add(o.id)
+            touched.append(o)
+        if not touched:
+            return None
+        out = {}
+        networks = {}
+        for o in touched:
+            networks.setdefault(o.parent().path, []).append(o.name)
+        layout = {}
+        for net_path, names in list(networks.items())[:4]:
+            net = op(net_path)
+            items = [self._layoutItem(c) for c in net.children if c.OPType != 'annotateCOMP']
+            report = core.tidy_report(items, names)
+            if report:
+                layout[net_path] = report
+        if layout:
+            out['layout'] = layout
+            out['hint'] = 'td_arrange tidies a network'
+        made_ids = {o.id for o in made if o is not None and o.valid}
+        errors = {}
+        for o in touched[:40]:
+            if o.id in made_ids and o.family in self.COOK_AFTER_WRITE:
+                try:
+                    o.cook(force=True)
+                except Exception:
+                    pass
+            problems = self._problems(o)
+            if problems:
+                errors[o.path] = problems
+        if errors:
+            out['errors'] = dict(list(errors.items())[:10])
+        return out or None
 
     # -------------------------------------------------------------------------
     # td_view: an image of any operator
@@ -960,44 +1031,25 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
                 'traceback': traceback.format_exc()
             })
 
-    def _handleEditorPane(self, request, response):
-        try:
-            pane = ui.panes.current
-            if pane is None or pane.type != PaneType.NETWORKEDITOR:
-                return self._jsonResponse(response, 200, {'pane': None})
-
-            return self._jsonResponse(response, 200, {
-                'pane': {
-                    'networkPath': pane.owner.path,
-                    'x': pane.x,
-                    'y': pane.y,
-                    'zoom': pane.zoom,
-                    'name': pane.name,
-                }
-            })
-        except Exception as e:
-            return self._jsonResponse(response, 200, {'pane': None})
-
-    def _handleEditorSelection(self, request, response):
-        try:
-            pane = ui.panes.current
-            if pane is None or pane.owner is None:
-                return self._jsonResponse(response, 200, {'operators': []})
-
-            operators = []
-            for o in pane.owner.selectedChildren:
-                operators.append({
-                    'path': o.path,
-                    'name': o.name,
-                    'type': o.OPType,
-                    'family': o.family,
-                })
-
-            return self._jsonResponse(response, 200, {
-                'operators': operators,
-            })
-        except Exception as e:
-            return self._jsonResponse(response, 200, {'operators': []})
+    def _handleEditor(self, request, response):
+        """
+        The network editor the user is looking at: its network, view, current operator and
+        selection. The focused pane if it's a network editor, else the first one.
+        """
+        pane = ui.panes.current
+        if pane is None or pane.type != PaneType.NETWORKEDITOR:
+            pane = next((p for p in ui.panes if p.type == PaneType.NETWORKEDITOR), None)
+        if pane is None or pane.owner is None:
+            return self._jsonResponse(response, 200, {'network': None})
+        net = pane.owner
+        current = getattr(net, 'currentChild', None)
+        return self._jsonResponse(response, 200, {
+            'network': net.path,
+            'x': round(pane.x, 1), 'y': round(pane.y, 1), 'zoom': round(pane.zoom, 3),
+            'pane': pane.name,
+            'current': current.path if current is not None else None,
+            'selected': [o.path for o in net.selectedChildren],
+        })
 
     # -------------------------------------------------------------------------
     # Follow: pan the network editor to what a write made or changed
@@ -1030,10 +1082,8 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         par = getattr(self.ownerComp.par, 'Follow', None)
         return bool(par is not None and par.eval() and not ui.performMode)
 
-    def _followBegin(self):
-        """Before a write: catch up on operators made since, so only this write's are followed."""
-        if not self._followOn():
-            return False
+    def _scanBegin(self):
+        """Before a write: catch up on operators made since, so _scanEnd finds only this write's."""
         try:
             if self._highId is None:
                 # About 1 ms on a 6,000-operator project, once
@@ -1045,13 +1095,25 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             print(traceback.format_exc())
             return False
 
-    def _followEnd(self):
-        """After a write: show the operators it made."""
+    def _scanEnd(self):
+        """After a write: the operators it made."""
         try:
             made, self._highId = core.scan_new(op, self._highId)
-            self._followLater(made)
+            return made
         except Exception:
             print(traceback.format_exc())
+            return []
+
+    def _afterWrite(self, made, changed=()):
+        """Follow what a write made or changed, and check it: returns the check for the reply, or None."""
+        touched = [o for o in list(made) + list(changed) if o is not None and o.valid]
+        if touched and self._followOn():
+            self._followLater(touched)
+        try:
+            return self._tidyCheck(made, changed)
+        except Exception:
+            print(traceback.format_exc())
+            return None
 
     def _followLater(self, ops_):
         """Show these operators two frames from now, timed on the UI clock.
@@ -1161,58 +1223,38 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             print(traceback.format_exc())
 
     # -------------------------------------------------------------------------
-    # Utility Helpers
+    # td_layout, td_build, td_arrange
     # -------------------------------------------------------------------------
 
-    def _findEmptyArea(self, base, w, h, start_x=0, start_y=0, margin=50):
-        """Find a clear position in base that doesn't overlap existing children."""
-        all_bounds = core.get_all_bounds(base.findChildren(maxDepth=1))
-        return core.find_empty_area(all_bounds, w, h, start_x, start_y, margin)
+    def _hosts(self, net):
+        """A network's operators that stand on their own: not docked to another, not annotations."""
+        return [c for c in net.children if c.OPType != 'annotateCOMP'
+                and (c.dock is None or c.dock.parent() != net)]
 
-    # -------------------------------------------------------------------------
-    # Utility Route Handlers
-    # -------------------------------------------------------------------------
-
-    def _handleBounds(self, request, response):
-        path = self._getQueryParam(request, 'path')
-        if not path:
-            return self._jsonResponse(response, 400, {
-                'error': 'Missing "path" query parameter'
-            })
-
-        target = self._op(path)
-
-        bounds = core.get_bounds(target)
-        return self._jsonResponse(response, 200, {
-            'path': target.path,
-            'name': target.name,
-            'bounds': bounds,
-        })
+    def _findEmptyArea(self, base, w, h, start_x=0, start_y=0, margin=50, skip=()):
+        """A clear lower-left corner in `base` for a w x h block, ignoring the operators in `skip`."""
+        skip_ids = {o.id for o in skip}
+        others = [c for c in self._hosts(base) if c.id not in skip_ids]
+        return core.find_empty_area(core.get_all_bounds(others), w, h, start_x, start_y, margin)
 
     def _handleLayout(self, request, response):
-        path = self._getQueryParam(request, 'path', '/')
-        target = self._op(path)
-
+        target = self._op(self._getQueryParam(request, 'path', '/'))
         children = []
-        for child in target.findChildren(maxDepth=1):
-            children.append({
-                'name': child.name,
-                'path': child.path,
-                'type': child.OPType,
-                'family': child.family,
-                'x': child.nodeX,
-                'y': child.nodeY,
-                'width': child.nodeWidth,
-                'height': child.nodeHeight,
-            })
-
-        # sort by X then Y
+        for c in target.children:
+            entry = {'name': c.name, 'type': c.OPType, 'x': c.nodeX, 'y': c.nodeY, 'w': c.nodeWidth, 'h': c.nodeHeight}
+            if c.dock is not None and c.dock.parent() == target:
+                entry['dock'] = c.dock.name
+            children.append(entry)
         children.sort(key=lambda c: (c['x'], c['y']))
-
-        return self._jsonResponse(response, 200, {
-            'path': target.path,
-            'children': children,
-        })
+        reply = {'path': target.path, 'children': children}
+        space = self._getQueryParam(request, 'space')
+        if space:
+            try:
+                w, h = [int(float(v)) for v in str(space).split(',')]
+            except ValueError:
+                raise ApiError(400, 'space is "width,height", e.g. "300,200"')
+            reply['empty'] = self._findEmptyArea(target, w, h)
+        return self._jsonResponse(response, 200, reply)
 
     def _handleErrors(self, request, response):
         path = self._getQueryParam(request, 'path', '/')
@@ -1238,20 +1280,274 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             'errors': found,
         })
 
-    def _handleFindEmpty(self, request, response):
-        path = self._getQueryParam(request, 'path', '/')
-        w = int(self._getQueryParam(request, 'w', '300'))
-        h = int(self._getQueryParam(request, 'h', '200'))
-        margin = int(self._getQueryParam(request, 'margin', '50'))
+    # Operator types end with their family
+    FAMILIES = ('TOP', 'CHOP', 'SOP', 'POP', 'DAT', 'COMP', 'MAT')
 
-        target = self._op(path)
+    def _opTypes(self):
+        """Every operator type name (noiseTOP, lfoCHOP, ...), looked up once."""
+        if getattr(self, '_typeNames', None) is None:
+            import td
+            self._typeNames = sorted(n for n in dir(td) if n.endswith(self.FAMILIES)
+                                     and n not in self.FAMILIES and isinstance(getattr(td, n), type))
+        return self._typeNames
 
-        position = self._findEmptyArea(target, w, h, margin=margin)
+    def _handleBuild(self, request, response):
+        """
+        Create, set and wire a group of operators in one call and one undo step. Everything
+        is checked before anything changes. An operator that already exists with the same
+        name and type is reused, so running the same build again is safe.
+        """
+        body = self._parseBody(request)
+        net = self._op(body.get('parent') or '/', 'parent')
+        if not net.isCOMP:
+            raise ApiError(400, f'{net.path} is a {net.OPType}; operators go inside a COMP')
+        plan = self._planBuild(net, body.get('ops'))
 
-        return self._jsonResponse(response, 200, {
-            'path': target.path,
-            'position': {'x': position[0], 'y': position[1]},
-        })
+        scanning = self._scanBegin()
+        failed = []
+        with core.undo_block(ui.undo, self._undoName('td_build'), self._undoOn(body)):
+            for step in plan:
+                if step['op'] is None:
+                    step['op'] = net.create(step['type'], step['name'])
+            for step in plan:
+                o = step['op']
+                if 'comment' in step:
+                    o.comment = step['comment']
+                for name, value in step['pars'].items():
+                    try:
+                        self._setParValue(o, name, value)
+                    except ApiError as e:
+                        failed.append(str(e))
+                if step['inputs'] is not None:
+                    failed += self._wire(net, o, step['inputs'])
+            if body.get('arrange', True) is not False:
+                self._placeBuilt(net, plan)
+        made = self._scanEnd() if scanning else []
+        created = [s['name'] for s in plan if s['new']]
+        updated = [s['name'] for s in plan if not s['new']]
+        check = self._afterWrite(made, [s['op'] for s in plan if not s['new']])
+        if failed:
+            done = ', '.join(filter(None, [
+                f"created {', '.join(created)}" if created else '',
+                f"updated {', '.join(updated)}" if updated else '']))
+            raise ApiError(422, f'In {net.path}: {done}, but some settings failed:\n- ' + '\n- '.join(failed) +
+                           '\nFix them with td_set_par, or run td_build again: it reuses what exists.')
+        reply = {'parent': net.path}
+        if created:
+            reply['created'] = created
+        if updated:
+            reply['updated'] = updated
+        if check:
+            reply['check'] = check
+        return self._jsonResponse(response, 200, reply)
+
+    def _planBuild(self, net, specs):
+        """Check every operator spec before anything changes: names, types, positions and inputs."""
+        import re
+        import td
+        if not isinstance(specs, list) or not specs:
+            raise ApiError(400, '"ops" must be a non-empty list of operators')
+        plan, names = [], set()
+        for i, spec in enumerate(specs):
+            if not isinstance(spec, dict):
+                raise ApiError(400, f'ops[{i}] must be an object with a "name"')
+            name = spec.get('name')
+            if not isinstance(name, str) or not re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', name):
+                raise ApiError(400, f'ops[{i}]: "name" must be an operator name: letters, digits and _')
+            if name in names:
+                raise ApiError(400, f'{name} is in "ops" twice')
+            names.add(name)
+            existing = net.op(name)
+            kind = spec.get('type')
+            op_type = None
+            if existing is not None:
+                if kind and str(kind).lower() != existing.OPType.lower():
+                    raise ApiError(409, f'{existing.path} already exists as a {existing.OPType}, not a {kind}. '
+                                        'Pick another name, or delete it first.')
+            else:
+                if not kind:
+                    raise ApiError(400, f'{name} doesn\'t exist yet, so it needs a "type", e.g. "noiseTOP"')
+                op_type = getattr(td, str(kind), None)
+                if not isinstance(op_type, type) or kind not in self._opTypes():
+                    alike = core.closest(str(kind), self._opTypes())
+                    raise ApiError(400, f'Unknown operator type "{kind}".'
+                                        + (f" Closest: {', '.join(alike)}." if alike else '')
+                                        + ' Types look like noiseTOP or lfoCHOP.')
+            pars = spec.get('pars') or {}
+            if not isinstance(pars, dict):
+                raise ApiError(400, f'{name}: "pars" must be an object of parameter names and values')
+            inputs = spec.get('inputs')
+            if inputs is not None and not isinstance(inputs, list):
+                raise ApiError(400, f'{name}: "inputs" must be a list (empty disconnects them all)')
+            at = spec.get('at')
+            if at is not None and not (isinstance(at, list) and len(at) == 2
+                                       and all(isinstance(v, (int, float)) for v in at)):
+                raise ApiError(400, f'{name}: "at" must be [x, y]')
+            step = {'name': name, 'type': op_type, 'op': existing, 'new': existing is None,
+                    'pars': pars, 'inputs': inputs, 'at': at}
+            if 'comment' in spec:
+                step['comment'] = str(spec['comment'])
+            plan.append(step)
+        # Every input names an operator in this network: one that exists, or one this build makes
+        for step in plan:
+            for src in step['inputs'] or []:
+                if src is None or src in names:
+                    continue
+                if not isinstance(src, str):
+                    raise ApiError(400, f"{step['name']}: inputs are operator names, paths or null")
+                found = op(src) if src.startswith('/') else net.op(src)
+                if found is None:
+                    alike = core.closest(src.rsplit('/', 1)[-1], [c.name for c in net.children] + sorted(names))
+                    raise ApiError(404, f"{step['name']}: no operator {src} to wire in {net.path}."
+                                        + (f" Closest: {', '.join(alike)}." if alike else ''))
+                if found.parent() != net:
+                    raise ApiError(400, f"{step['name']}: {found.path} is in another network, and wires stay "
+                                        'in one. Bring it in with a Select TOP, CHOP, SOP or DAT.')
+        return plan
+
+    def _setParValue(self, o, name, value):
+        """
+        Set one parameter: a constant, {"expr": ...} or {"bind": ...}. A menu takes an item's
+        name or label; anything else gets the list of items. Raises ApiError on a bad name or value.
+        """
+        par = self._par(o, name)
+        if isinstance(value, dict):
+            if 'expr' in value:
+                par.expr = str(value['expr'])
+                par.mode = ParMode.EXPRESSION
+                return par
+            if 'bind' in value:
+                par.bindExpr = str(value['bind'])
+                par.mode = ParMode.BIND
+                return par
+            raise ApiError(400, f'{o.name}.{name}: an object value takes "expr" or "bind"')
+        if par.style == 'Menu' and isinstance(value, str) and value not in par.menuNames:
+            low = value.lower()
+            match = next((n for n, label in zip(par.menuNames, par.menuLabels)
+                          if low in (n.lower(), label.lower())), None)
+            if match is None:
+                # Suggest by name, by label, or by a name the value starts with ("Harmonic Summation" -> harmonic)
+                alike = core.closest(value, list(par.menuNames))
+                alike += [n for n, label in zip(par.menuNames, par.menuLabels)
+                          if n not in alike and (low.startswith(n.lower()) or label.lower() in core.closest(low, [label.lower()]))]
+                raise ApiError(400, f"{o.name}.{name} has no menu item \"{value}\"."
+                                    + (f" Closest: {', '.join(alike[:3])}." if alike else '')
+                                    + f" Items: {', '.join(par.menuNames[:30])}")
+            value = match
+        par.val = value
+        par.mode = ParMode.CONSTANT
+        return par
+
+    def _wire(self, net, o, inputs):
+        """Wire o's inputs to exactly these (names or paths; null leaves one open). Returns failures."""
+        failed = []
+        for index, src in enumerate(inputs):
+            connectors = o.inputConnectors  # multi-input operators grow a connector as each is used
+            if index >= len(connectors):
+                failed.append(f'{o.name} takes {len(connectors)} inputs; {len(inputs)} were given')
+                break
+            conn = connectors[index]
+            if src is None:
+                if conn.connections:
+                    conn.disconnect()
+                continue
+            source = op(src) if src.startswith('/') else net.op(src)
+            current = conn.connections[0].owner if conn.connections else None
+            if current != source:
+                conn.connect(source)
+        for conn in reversed(list(o.inputConnectors)[len(inputs):]):
+            if conn.connections:
+                conn.disconnect()
+        return failed
+
+    def _placeBuilt(self, net, plan):
+        """Put what a build made somewhere tidy; what already existed stays where it is."""
+        for step in plan:
+            if step['at'] is not None:
+                self._moveTo(step['op'], int(step['at'][0]), int(step['at'][1]))
+        fresh = [s['op'] for s in plan if s['new'] and s['at'] is None]
+        if fresh:
+            self._arrange(net, fresh, near_inputs=True)
+
+    def _moveTo(self, o, x, y):
+        """Move an operator, taking its docked operators along (a script move alone leaves them behind)."""
+        dx, dy = x - o.nodeX, y - o.nodeY
+        o.nodeX, o.nodeY = x, y
+        for d in o.docked:
+            d.nodeX, d.nodeY = d.nodeX + dx, d.nodeY + dy
+
+    def _arrange(self, net, hosts, near_inputs=False, avoid_others=True):
+        """
+        Lay out `hosts` (and their docked operators) tidily. With near_inputs, the group goes
+        just right of the operators that feed it; otherwise it keeps its current top-left
+        corner. With avoid_others, it then moves to the nearest spot clear of everything else.
+        Returns the group's [width, height].
+        """
+        ids = {o.id for o in hosts}
+        docked_of = {o.id: [d for d in o.docked if d.parent() == net] for o in hosts}
+        nodes = [{'id': o.id, 'x': o.nodeX, 'y': o.nodeY, 'w': o.nodeWidth, 'h': o.nodeHeight,
+                  'docked': [{'id': d.id, 'w': d.nodeWidth, 'h': d.nodeHeight} for d in docked_of[o.id]]}
+                 for o in hosts]
+        edges = [(i.id, o.id) for o in hosts for i in o.inputs if i is not None and i.id in ids]
+        pos = core.layout(nodes, edges)  # top-left corner at (0, 0)
+        sizes = {o.id: (o.nodeWidth, o.nodeHeight) for o in hosts}
+        for o in hosts:
+            for d in docked_of[o.id]:
+                sizes[d.id] = (d.nodeWidth, d.nodeHeight)
+        width = max(x + sizes[i][0] for i, (x, _) in pos.items())
+        height = -min(y for _, y in pos.values())
+
+        feeders = [i for o in hosts for i in o.inputs if i is not None and i.id not in ids and i.parent() == net]
+        if near_inputs and feeders:
+            left = max(f.nodeX + f.nodeWidth for f in feeders) + core.LAYOUT_GAP_X
+            top = max(f.nodeY + f.nodeHeight for f in feeders)
+        elif near_inputs:
+            left, top = self._findEmptyArea(net, width, height, skip=hosts)
+            top += height
+        else:
+            boxes = [core.get_bounds(o) for o in hosts]
+            left = min(b['x'] for b in boxes)
+            top = max(b['y'] + b['height'] for b in boxes)
+        if avoid_others:
+            left, bottom = self._findEmptyArea(net, width, height, left, top - height, margin=40, skip=hosts)
+            top = bottom + height
+        for i, (x, y) in pos.items():
+            o = op(i)
+            o.nodeX, o.nodeY = int(left + x), int(top + y)
+        return [int(width), int(height)]
+
+    def _handleArrange(self, request, response):
+        body = self._parseBody(request)
+        if not body.get('path'):
+            raise ApiError(400, 'Missing "path": the component to tidy')
+        net = self._op(body.get('path'))
+        if not net.isCOMP:
+            raise ApiError(400, f'{net.path} is a {net.OPType}, not a COMP')
+        names = body.get('ops')
+        hosts = self._hosts(net)
+        if names:
+            if not isinstance(names, list):
+                raise ApiError(400, '"ops" must be a list of operator names')
+            by_name = {o.name: o for o in hosts}
+            chosen = []
+            for n in names:
+                o = by_name.get(n)
+                if o is None:
+                    alike = core.closest(str(n), list(by_name))
+                    raise ApiError(404, f'{net.path} has no operator {n} to arrange'
+                                        + (f" (docked operators move with their host). Closest: {', '.join(alike)}."
+                                           if alike else '.'))
+                chosen.append(o)
+            hosts = chosen
+        if not hosts:
+            return self._jsonResponse(response, 200, {'path': net.path, 'arranged': 0})
+        with core.undo_block(ui.undo, self._undoName('td_arrange'), self._undoOn(body)):
+            size = self._arrange(net, hosts, avoid_others=bool(names))
+        reply = {'path': net.path, 'arranged': len(hosts), 'size': size}
+        check = self._afterWrite([], hosts)
+        if check:
+            reply['check'] = check
+        return self._jsonResponse(response, 200, reply)
 
     # -------------------------------------------------------------------------
     # WebSocket Handlers (unchanged)

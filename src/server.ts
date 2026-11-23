@@ -22,12 +22,12 @@ declare const __ACRO_MCP_VERSION__: string | undefined;
 export const VERSION = typeof __ACRO_MCP_VERSION__ === "string" ? __ACRO_MCP_VERSION__ : "dev";
 
 /** What the model reads once, at connect: where to look things up, and the traps that cost the most calls. */
-export const INSTRUCTIONS = `Tools for the running TouchDesigner (TD). td_guide has workflows and reference by topic; td_help has the official page for an operator or Python class.
+export const INSTRUCTIONS = `Tools for the running TouchDesigner (TD). td_guide has workflows and reference; td_help has the official page for an operator or class.
 Traps:
-- Parameter names are the internal ones (resolutionw, not Resolution), and menus take the item name. td_op shows what's set; a wrong name gets the closest ones.
-- Check td_errors after building: a GLSL compile failure is only a warning on the TOP, and a failing Python callback is a script error. td_errors reports both, with the compile log.
+- Parameter names are the internal ones (resolutionw, not Resolution); menus take the item name. A wrong name gets the closest ones.
+- A GLSL compile failure is only a warning on the TOP, and a failing Python callback is a script error; td_errors reports both, with the compile log.
 - run(..., delayFrames=N) waits for the timeline to play; add delayRef=op('/ui') to run while it's paused. td_health shows whether it's playing.
-- New operators land at 0,0: place them with td_layout or td_find_empty, and move docked DATs with their host.`;
+- Operators made in Python land at 0,0; td_build places what it makes, td_arrange tidies. Writes report overlaps and new errors.`;
 
 // Tool annotations. Hints only: clients may use them to decide what needs approval.
 const READS = { readOnlyHint: true } as const;
@@ -109,8 +109,7 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
     {
       title: "Inspect Operator",
       description:
-        "An operator's type, wires, flags, size, problems, and parameters changed from default, with any " +
-        "expressions. A component's custom parameters are always listed.",
+        "An operator's wires, flags, size, problems, custom parameters, and parameters changed from default.",
       inputSchema: {
         path: z.string().describe("Operator path"),
         all: z.boolean().optional().describe("List every parameter, not just changed ones"),
@@ -124,15 +123,19 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
     "td_children",
     {
       title: "List Children",
-      description: "Operators under a path, to a depth, optionally filtered by tag.",
+      description: "Operators under a path, filtered by type, name or tag; wires adds inputs, in signal order.",
       inputSchema: {
-        path: z.string().optional().describe("Parent path; default '/'"),
-        depth: z.number().optional().describe("Levels to search; default 1"),
-        tags: z.string().optional().describe("Comma-separated tags to match"),
+        path: z.string().optional().describe("Default '/'"),
+        depth: z.number().optional().describe("Default 1"),
+        type: z.string().optional().describe("Family (TOP), type (noiseTOP) or part (glsl)"),
+        name: z.string().optional().describe("Pattern, e.g. noise*"),
+        tags: z.string().optional(),
+        wires: z.boolean().optional(),
       },
       annotations: READS,
     },
-    async ({ path, depth, tags }) => ok(await client.getChildren(path, depth, tags))
+    async ({ path, depth, tags, type, name, wires }) =>
+      ok(await client.getChildren(path, depth, tags, { type, name, wires }))
   );
 
   server.registerTool(
@@ -227,47 +230,64 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
   );
 
   server.registerTool(
-    "td_pane",
+    "td_editor",
     {
-      title: "Get Pane State",
-      description: "The network editor's network, position and zoom.",
+      title: "Network Editor",
+      description: "What the user's network editor shows: network, view, current and selected operators.",
       inputSchema: {},
       annotations: READS,
     },
-    async () => ok(await client.getPane())
-  );
-
-  server.registerTool(
-    "td_selection",
-    {
-      title: "Get Selection",
-      description: "Operators selected in the network editor.",
-      inputSchema: {},
-      annotations: READS,
-    },
-    async () => ok(await client.getSelection())
-  );
-
-  server.registerTool(
-    "td_bounds",
-    {
-      title: "Get Bounds",
-      description: "An operator's position and size in its network, with its docked operators.",
-      inputSchema: { path: z.string().describe("Operator path") },
-      annotations: READS,
-    },
-    async ({ path }) => ok(await client.getBounds(path))
+    async () => ok(await client.getEditor())
   );
 
   server.registerTool(
     "td_layout",
     {
       title: "Get Layout",
-      description: "A component's children with positions and sizes. Check before placing operators.",
-      inputSchema: { path: z.string().optional().describe("Component path; default '/'") },
+      description: "A COMP's children with positions and sizes; space finds a clear spot.",
+      inputSchema: {
+        path: z.string().optional().describe("Default '/'"),
+        space: z.array(z.number()).optional().describe("[width, height]"),
+      },
       annotations: READS,
     },
-    async ({ path }) => ok(await client.getLayout(path))
+    async ({ path, space }) => ok(await client.getLayout(path, space))
+  );
+
+  server.registerTool(
+    "td_build",
+    {
+      title: "Build Operators",
+      description:
+        "Create, set and wire operators in one call, placed tidily. Checked before anything changes; an " +
+        "existing operator with that name is updated, so re-running is safe.",
+      inputSchema: {
+        parent: z.string().describe("COMP to build in"),
+        ops: z.array(z.object({
+          name: z.string(),
+          type: z.string().optional().describe("e.g. noiseTOP"),
+          pars: z.record(z.string(), z.unknown()).optional().describe("Values, or {expr} or {bind}"),
+          inputs: z.array(z.string().nullable()).optional().describe("In order; [] disconnects"),
+          at: z.array(z.number()).optional().describe("[x, y]"),
+        })),
+      },
+      annotations: WRITES,
+    },
+    async ({ parent, ops }) => ok(await client.build(parent, ops))
+  );
+
+  server.registerTool(
+    "td_arrange",
+    {
+      title: "Arrange Network",
+      description: "Tidy a COMP's network, or just the named operators: wires left to right, no overlaps.",
+      inputSchema: {
+        path: z.string().describe("COMP path"),
+        ops: z.array(z.string()).optional().describe("Only these"),
+      },
+      annotations: { ...WRITES, idempotentHint: true },
+    },
+    async ({ path, ops }) => ok(await client.arrange(path, ops))
   );
 
   server.registerTool(
@@ -276,8 +296,8 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
       title: "Check Errors",
       description: "Errors, warnings, script errors and shader compile errors at a path and below.",
       inputSchema: {
-        path: z.string().optional().describe("Operator path; default '/'"),
-        recurse: z.boolean().optional().describe("Include everything below; default true"),
+        path: z.string().optional().describe("Default '/'"),
+        recurse: z.boolean().optional().describe("Default true"),
       },
       annotations: READS,
     },
@@ -285,28 +305,11 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
   );
 
   server.registerTool(
-    "td_find_empty",
-    {
-      title: "Find Empty Area",
-      description: "A clear spot in a component for new operators of a given size.",
-      inputSchema: {
-        path: z.string().describe("Component path"),
-        w: z.number().optional().describe("Width; default 300"),
-        h: z.number().optional().describe("Height; default 200"),
-        margin: z.number().optional().describe("Gap; default 50"),
-      },
-      annotations: READS,
-    },
-    async ({ path, w, h, margin }) => ok(await client.findEmpty(path, w, h, margin))
-  );
-
-  server.registerTool(
     "td_guide",
     {
       title: "TD Guide",
       description:
-        "TouchDesigner workflows and reference; no topic gives the main guide. patterns covers layout, " +
-        "debugging and feedback; networking covers OSC, MIDI, DMX and NDI.",
+        "TouchDesigner workflows and reference; no topic gives the main guide.",
       inputSchema: { topic: z.enum(VALID_TOPICS).optional().describe("Omit for the main guide") },
       annotations: READS,
     },

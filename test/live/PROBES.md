@@ -87,6 +87,16 @@ callback and a broken shader as clean.
 
 **For Phase 3:** layout code must move each host's `docked` operators by the same offset as the host.
 
+- **Where TouchDesigner docks a new GLSL TOP's DATs** (checked 2026-11-23): with the TOP at (0, 0) and 130×90,
+  `_pixel` goes to (0, -120), `_info` to (160, -120) and `_compute` to (320, -120). That's a row 30 units under the
+  host, with 30 between them. The layout code (`dock_offsets`) puts docked operators the same way.
+- **`getattr(td, 'noiseTOP')` is the operator type,** and 694 names in `td` end in a family. td_build checks a
+  type against that list and suggests the closest names.
+- **Multi-input operators grow a connector as each one is used.** A GLSL TOP showed 3; a Composite TOP shows one
+  more than it has wired. So wiring by index re-reads `inputConnectors` each time.
+- **An unwired filter has an error straight away** ("Not enough sources specified" on a Null TOP with no input),
+  which the check after a write reports.
+
 ## Network editor (Follow)
 
 Probed on 2025.32820 with `scratchpad` scripts. The behaviour is covered by `follow.test.ts`.
