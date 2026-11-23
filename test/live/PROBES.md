@@ -121,8 +121,34 @@ Probed on 2025.32820 with `scratchpad` scripts. The behaviour is covered by `fol
   pressed. `delayRef=op('/ui')` fired at once. TDMCP found the same on 2025.33230. A paused timeline is how
   TD usually sits while you edit, so Follow and the sandbox teardown use `/ui`, and `td.waitFrames` counts
   `/ui` frames, adding back the wraps.
-- `td_panel_preview`'s delayed captures still use the default clock, so they should wait for play too (not
-  tested). `td_view` replaces it in Phase 2.
+- td_view's deferred captures are timed on `/ui` too. `view.test.ts` checks that a capture with
+  `delay_frames: 10` comes back with the timeline paused.
+
+## Images (td_view, td_values)
+
+Probed 2026-11-23 on 2025.32820, with scratchpad scripts. `view.test.ts` covers the behaviour.
+
+- **A Select TOP captures any TOP within one request.** Point `par.top` at it, set a custom resolution,
+  `cook(force=True)`, then read it back: the pixels are that frame's, even for a Noise TOP created in the same
+  request. AcroMCP keeps one, `view_select`. It uses mipmap input filtering, so a downscale averages pixels instead
+  of skipping them, and an `rgba8fixed` format, so readbacks are always four channels from 0 to 1.
+- **Costs at 512×288:**
+  - `numpyArray()` takes about 2 ms. The first readback after a cook can stall about 30 ms while the GPU catches up.
+  - TouchDesigner's own JPEG encoder (`saveByteArray('.jpg', quality=0.8)`) takes 4.7 ms for 15 KB. At quality 1.0
+    it took 27 ms.
+  - OpenCV (`cv2`, which TouchDesigner bundles, along with PIL) took 3.8 ms for 16 KB from an array already read back.
+    One readback serves both the blank check and the encode.
+  - PNG is fine for viewers (2 to 5 KB) and far too big for pictures (66 KB from OpenCV, 295 KB from TD).
+- **An OP Viewer TOP doesn't draw within the request,** and how many frames it needs varies. A CHOP graph was black
+  3 frames on and drawn by 10; a table had barely started at 10. So td_view looks every few frames until something
+  covers the image and the covered share stops changing (`viewer_settled`), with about 25 frames at most.
+  Captures took 100 to 220 ms.
+- **What the viewer draws:** a DAT's viewer is a table on a dark background. A container COMP with the default
+  background alpha of 0 draws as black.
+- **On a POP, `numPoints` and `numPrims` are methods; on a SOP they're properties.** A SOP's `computeBounds()`
+  returned an empty box (all zeros) for a sphere, even after it cooked, so td_values leaves SOP bounds out when
+  they're empty.
+- **Some parameters have no page** (`par.page` is None); code that reads `par.page.name` must check first.
 
 ## Not probed
 

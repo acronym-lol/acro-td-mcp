@@ -10,7 +10,7 @@ import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import type { AcroMCPClient, TDInstance } from "./client.ts";
 import { createHelp, type Help } from "./help.ts";
-import { ok, text, fail } from "./reply.ts";
+import { ok, text, fail, image } from "./reply.ts";
 
 /** reference/ next to src/ or dist/, whichever this file was loaded from. */
 export const DEFAULT_REFERENCE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "reference");
@@ -27,8 +27,7 @@ Traps:
 - Parameter names are the internal ones (resolutionw, not Resolution), and menus take the item name. td_op shows what's set; a wrong name gets the closest ones.
 - Check td_errors after building: a GLSL compile failure is only a warning on the TOP, and a failing Python callback is a script error. td_errors reports both, with the compile log.
 - run(..., delayFrames=N) waits for the timeline to play; add delayRef=op('/ui') to run while it's paused. td_health shows whether it's playing.
-- New operators land at 0,0: place them with td_layout or td_find_empty, and move docked DATs with their host.
-Each call that changes TD is one undo step there.`;
+- New operators land at 0,0: place them with td_layout or td_find_empty, and move docked DATs with their host.`;
 
 // Tool annotations. Hints only: clients may use them to decide what needs approval.
 const READS = { readOnlyHint: true } as const;
@@ -60,7 +59,7 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
     "td_instances",
     {
       title: "List TD Instances",
-      description: "The running TouchDesigner instances, and which one this server talks to (picked by working directory).",
+      description: "Running TouchDesigner instances, and which one this server uses.",
       inputSchema: {},
       annotations: READS,
     },
@@ -93,10 +92,9 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
     {
       title: "Execute Python",
       description:
-        "Run Python in TouchDesigner. A lone expression returns its value; for statements, the last line's " +
-        "value is returned if it's an expression, like a notebook cell. print() comes back as stdout, and an " +
-        "exception fails the call with its traceback. me is from_op, and relative op() paths and parent() " +
-        "resolve from it.",
+        "Run Python in TouchDesigner. Returns the value of a lone expression, or of the last line if it's an " +
+        "expression, like a notebook cell. print() comes back as stdout; an exception fails the call with its " +
+        "traceback. me is from_op, and relative op() and parent() resolve from it.",
       inputSchema: {
         code: z.string().describe("Python code"),
         from_op: z.string().optional().describe("Operator the code runs as (me); default '/'"),
@@ -111,8 +109,8 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
     {
       title: "Inspect Operator",
       description:
-        "An operator's type, wires, flags, size, problems, and the parameters changed from their defaults " +
-        "(expressions with their values). A component's custom parameters are always listed.",
+        "An operator's type, wires, flags, size, problems, and parameters changed from default, with any " +
+        "expressions. A component's custom parameters are always listed.",
       inputSchema: {
         path: z.string().describe("Operator path"),
         all: z.boolean().optional().describe("List every parameter, not just changed ones"),
@@ -126,7 +124,7 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
     "td_children",
     {
       title: "List Children",
-      description: "The operators under a path, to a depth, optionally only those with given tags.",
+      description: "Operators under a path, to a depth, optionally filtered by tag.",
       inputSchema: {
         path: z.string().optional().describe("Parent path; default '/'"),
         depth: z.number().optional().describe("Levels to search; default 1"),
@@ -167,52 +165,72 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
   );
 
   server.registerTool(
-    "td_top_preview",
+    "td_view",
     {
-      title: "TOP Preview",
-      description: "Save a TOP's current image as a PNG and return its path; open it with Read to see it.",
-      inputSchema: { path: z.string().describe("TOP path") },
+      title: "View Operator",
+      description:
+        "See any operator: a TOP's image, or the viewer of a CHOP, SOP, DAT or panel. Says when the image is blank.",
+      inputSchema: {
+        path: z.string().describe("Operator path"),
+        size: z.enum(["small", "medium", "large"]).optional().describe("256, 512 (default) or 1024 px"),
+        delay_frames: z.number().optional().describe("Frames to wait first"),
+        pulse: z.array(z.string()).optional().describe("Pulse these first: '/path/op.par'"),
+        save: z.boolean().optional().describe("Return a file path, not the image"),
+      },
       annotations: READS,
     },
-    async ({ path }) => ok(await client.getTopPreview(path))
+    async ({ path, ...options }) => {
+      const { data, ...about } = await client.view(path, options);
+      if (!data) return ok(about);
+      return image(data, about.format === "png" ? "image/png" : "image/jpeg", about);
+    }
   );
 
   server.registerTool(
-    "td_panel_preview",
+    "td_values",
     {
-      title: "Panel Preview",
-      description: "Capture how a panel COMP looks as a PNG and return its path; open it with Read to see it.",
-      inputSchema: { path: z.string().describe("Panel COMP path") },
+      title: "Read Values",
+      description:
+        "Numbers, not a picture: a TOP's mean, range and grid of colours; CHOP channel stats; point counts; " +
+        "a DAT's first rows.",
+      inputSchema: {
+        path: z.string().describe("Operator path"),
+        grid: z.number().optional().describe("TOP grid cells per side; default 4"),
+        compare_to: z.string().optional().describe("Same-family operator to diff against"),
+      },
       annotations: READS,
     },
-    async ({ path }) => ok(await client.getPanelPreview(path))
+    async ({ path, grid, compare_to }) => ok(await client.values(path, { grid, compare_to }))
   );
 
   server.registerTool(
     "td_panel_click",
     {
       title: "Panel Click",
-      description: "Click a panel COMP at u,v (0 to 1, from its bottom-left).",
+      description: "Click a panel COMP at u,v: 0 to 1 from its bottom-left.",
       inputSchema: {
         path: z.string().describe("Panel COMP path"),
-        u: z.number().describe("0 left to 1 right"),
-        v: z.number().describe("0 bottom to 1 top"),
-        clickCount: z.number().optional().describe("Clicks; default 1"),
-        left: z.boolean().optional().describe("Left button; default true"),
-        middle: z.boolean().optional().describe("Middle button"),
-        right: z.boolean().optional().describe("Right button"),
+        u: z.number(),
+        v: z.number(),
+        clicks: z.number().optional().describe("Default 1"),
+        button: z.enum(["left", "middle", "right"]).optional(),
       },
       annotations: WRITES,
     },
-    async ({ path, u, v, clickCount, left, middle, right }) =>
-      ok(await client.panelClick(path, u, v, { clickCount, left, middle, right }))
+    async ({ path, u, v, clicks, button }) =>
+      ok(await client.panelClick(path, u, v, {
+        clickCount: clicks,
+        left: (button ?? "left") === "left",
+        middle: button === "middle",
+        right: button === "right",
+      }))
   );
 
   server.registerTool(
     "td_pane",
     {
       title: "Get Pane State",
-      description: "The current network editor's network, position and zoom.",
+      description: "The network editor's network, position and zoom.",
       inputSchema: {},
       annotations: READS,
     },
@@ -223,7 +241,7 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
     "td_selection",
     {
       title: "Get Selection",
-      description: "The operators selected in the network editor.",
+      description: "Operators selected in the network editor.",
       inputSchema: {},
       annotations: READS,
     },
@@ -245,7 +263,7 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
     "td_layout",
     {
       title: "Get Layout",
-      description: "A component's children with positions and sizes, sorted by x. Check it before placing operators.",
+      description: "A component's children with positions and sizes. Check before placing operators.",
       inputSchema: { path: z.string().optional().describe("Component path; default '/'") },
       annotations: READS,
     },
@@ -256,7 +274,7 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
     "td_errors",
     {
       title: "Check Errors",
-      description: "Errors, warnings, Python script errors and shader compile errors at a path and below.",
+      description: "Errors, warnings, script errors and shader compile errors at a path and below.",
       inputSchema: {
         path: z.string().optional().describe("Operator path; default '/'"),
         recurse: z.boolean().optional().describe("Include everything below; default true"),
@@ -275,7 +293,7 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
         path: z.string().describe("Component path"),
         w: z.number().optional().describe("Width; default 300"),
         h: z.number().optional().describe("Height; default 200"),
-        margin: z.number().optional().describe("Gap to other operators; default 50"),
+        margin: z.number().optional().describe("Gap; default 50"),
       },
       annotations: READS,
     },
@@ -287,9 +305,8 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
     {
       title: "TD Guide",
       description:
-        "TouchDesigner workflows and reference. No topic: the main guide. Topics: operators, rendering " +
-        "(cameras, lights, instancing), glsl, patterns (layout, debugging, feedback), pops (GPU particles), " +
-        "networking (OSC, MIDI, DMX, NDI...), audio.",
+        "TouchDesigner workflows and reference; no topic gives the main guide. patterns covers layout, " +
+        "debugging and feedback; networking covers OSC, MIDI, DMX and NDI.",
       inputSchema: { topic: z.enum(VALID_TOPICS).optional().describe("Omit for the main guide") },
       annotations: READS,
     },
@@ -308,8 +325,7 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
     {
       title: "TD Help Lookup",
       description:
-        "The official docs page for an operator ('Noise CHOP'), Python class ('NoiseCHOP Class') or topic. " +
-        "From the running TD's offline help, else docs.derivative.ca.",
+        "Official docs for an operator ('Noise CHOP'), Python class ('NoiseCHOP Class') or topic.",
       inputSchema: { query: z.string().describe("Operator, class or topic name") },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

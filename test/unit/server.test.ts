@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { startHarness, type Harness } from "./helpers/harness.ts";
-import { FAKE_TOKEN } from "./helpers/fake-td.ts";
+import { FAKE_IMAGE, FAKE_TOKEN } from "./helpers/fake-td.ts";
 import { DEFAULT_REFERENCE_DIR, VALID_TOPICS } from "../../src/server.ts";
 
 /** Each tool, the arguments it's called with, and the AcroMCP route it must hit. */
@@ -14,9 +14,9 @@ const ROUTE_CASES: Array<{ tool: string; args: Record<string, unknown>; route: s
   { tool: "td_children", args: { path: "/project1", depth: 2, tags: "a,b" }, route: "GET /api/children", sent: { path: "/project1", depth: "2", tags: "a,b" } },
   { tool: "td_get_par", args: { path: "/n", name: "tx" }, route: "GET /api/par", sent: { path: "/n", name: "tx" } },
   { tool: "td_set_par", args: { path: "/n", name: "tx", value: 2 }, route: "POST /api/par", sent: { path: "/n", name: "tx", value: 2 } },
-  { tool: "td_top_preview", args: { path: "/out1" }, route: "GET /api/top", sent: { path: "/out1" } },
-  { tool: "td_panel_preview", args: { path: "/p" }, route: "POST /api/panel/start", sent: { path: "/p" } },
-  { tool: "td_panel_click", args: { path: "/p", u: 0.5, v: 0.25 }, route: "POST /api/panel/click", sent: { path: "/p", u: 0.5, v: 0.25 } },
+  { tool: "td_view", args: { path: "/out1", size: "small", delay_frames: 3, pulse: ["/sim.reset"] }, route: "POST /api/view", sent: { path: "/out1", size: "small", delay_frames: 3, pulse: ["/sim.reset"] } },
+  { tool: "td_values", args: { path: "/out1", grid: 2, compare_to: "/in1" }, route: "GET /api/values", sent: { path: "/out1", grid: "2", compare_to: "/in1" } },
+  { tool: "td_panel_click", args: { path: "/p", u: 0.5, v: 0.25, clicks: 2, button: "right" }, route: "POST /api/panel/click", sent: { path: "/p", u: 0.5, v: 0.25, clickCount: 2, left: false, middle: false, right: true } },
   { tool: "td_pane", args: {}, route: "GET /api/editor/pane" },
   { tool: "td_selection", args: {}, route: "GET /api/editor/selection" },
   { tool: "td_bounds", args: { path: "/n" }, route: "GET /api/bounds", sent: { path: "/n" } },
@@ -152,30 +152,58 @@ describe("errors from TouchDesigner", () => {
   });
 });
 
-describe("panel preview", () => {
+describe("td_view", () => {
   let h: Harness;
-  before(async () => { h = await startHarness(); });
+  before(async () => { h = await startHarness({}, { timeoutMs: 300 }); });
   after(async () => { await h.close(); });
 
-  test("polls until the capture is ready", async () => {
+  test("a TOP comes back as an image the model sees, then what it shows", async () => {
+    const reply = await h.call("td_view", { path: "/out1" });
+    assert.equal(reply.isError, false, reply.text);
+    assert.equal(reply.content[0].type, "image");
+    assert.equal(reply.content[0].mimeType, "image/jpeg");
+    assert.equal(reply.content[0].data, FAKE_IMAGE);
+    const about = JSON.parse(reply.text);
+    assert.deepEqual(about, { path: "/out1", type: "nullTOP", image: [1, 1], res: [64, 64], format: "jpg" });
+  });
+
+  test("a capture made on later frames is polled until it's ready", async () => {
     let polls = 0;
-    h.td.route("GET /api/panel/result", () => {
+    h.td.route("POST /api/view", () => ({ status: 202, body: { status: "capturing", id: 7 } }));
+    h.td.route("GET /api/view/result", (r) => {
       polls += 1;
+      assert.equal(r.query.id, "7");
       return polls < 3
-        ? { status: 202, body: { status: "capturing" } }
-        : { body: { status: "ready", path: "/p", name: "p", type: "containerCOMP", width: 8, height: 4, file: "/tmp/p.png" } };
+        ? { status: 202, body: { status: "capturing", id: 7 } }
+        : { body: { path: "/p", type: "containerCOMP", image: [4, 3], format: "png", data: FAKE_IMAGE } };
     });
-    const reply = await h.call("td_panel_preview", { path: "/p" });
+    const reply = await h.call("td_view", { path: "/p" });
     assert.equal(reply.isError, false, reply.text);
     assert.equal(polls, 3);
-    assert.match(reply.text, /"width":8/);
+    assert.equal(reply.content[0].mimeType, "image/png");
+  });
+
+  test("a saved capture is a path, with no image", async () => {
+    h.td.route("POST /api/view", () => ({ body: { path: "/out1", type: "nullTOP", image: [1, 1], format: "jpg", file: "C:/tmp/out1_0001.jpg" } }));
+    const reply = await h.call("td_view", { path: "/out1", save: true });
+    assert.equal(reply.content.length, 1);
+    assert.match(reply.text, /out1_0001\.jpg/);
   });
 
   test("a capture that never finishes is a failed call", async () => {
-    h.td.route("GET /api/panel/result", () => ({ status: 202, body: { status: "capturing" } }));
-    const reply = await h.call("td_panel_preview", { path: "/p" });
+    h.td.route("POST /api/view", () => ({ status: 202, body: { status: "capturing", id: 8 } }));
+    h.td.route("GET /api/view/result", () => ({ status: 202, body: { status: "capturing", id: 8 } }));
+    const reply = await h.call("td_view", { path: "/p" });
     assert.equal(reply.isError, true);
-    assert.match(reply.text, /timed out/);
+    assert.match(reply.text, /didn't finish capturing/);
+  });
+
+  test("a capture that failed in TouchDesigner is a failed call with its reason", async () => {
+    h.td.route("POST /api/view", () => ({ status: 202, body: { status: "capturing", id: 9 } }));
+    h.td.route("GET /api/view/result", () => ({ status: 404, body: { error: "/p was deleted before it could be captured" } }));
+    const reply = await h.call("td_view", { path: "/p" });
+    assert.equal(reply.isError, true);
+    assert.match(reply.text, /deleted before it could be captured/);
   });
 });
 

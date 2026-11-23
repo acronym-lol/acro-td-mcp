@@ -5,7 +5,7 @@
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { AcroMCPClient } from "../../../src/client.ts";
+import { AcroMCPClient, type ClientOptions } from "../../../src/client.ts";
 import { createServer, type ServerOptions } from "../../../src/server.ts";
 import { createHelp } from "../../../src/help.ts";
 import { startFakeTD, type FakeTD } from "./fake-td.ts";
@@ -13,14 +13,16 @@ import { startFakeTD, type FakeTD } from "./fake-td.ts";
 export interface Harness {
   td: FakeTD;
   mcp: Client;
-  /** Call a tool and return the text of its first content block plus isError. */
-  call(name: string, args?: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
+  /** Call a tool and return the text of its first text block, isError, and all the content. */
+  call(name: string, args?: Record<string, unknown>): Promise<{ text: string; isError: boolean; content: Content[] }>;
   close(): Promise<void>;
 }
 
-export async function startHarness(options: ServerOptions = {}): Promise<Harness> {
+export interface Content { type: string; text?: string; data?: string; mimeType?: string }
+
+export async function startHarness(options: ServerOptions = {}, clientOptions: ClientOptions = {}): Promise<Harness> {
   const td = await startFakeTD();
-  const client = new AcroMCPClient({ registryPath: td.registryPath, cwd: td.dir, port: "" });
+  const client = new AcroMCPClient({ registryPath: td.registryPath, cwd: td.dir, port: "", pollMs: 5, ...clientOptions });
   // Offline help off and no network, unless a test passes its own
   const server = createServer(client, { help: createHelp({ dir: null, fetch: noNetwork }), ...options });
 
@@ -34,8 +36,8 @@ export async function startHarness(options: ServerOptions = {}): Promise<Harness
     mcp,
     async call(name, args = {}) {
       const result = await mcp.callTool({ name, arguments: args });
-      const content = result.content as Array<{ type: string; text?: string }>;
-      return { text: content[0]?.text ?? "", isError: Boolean(result.isError) };
+      const content = result.content as Content[];
+      return { text: content.find((c) => c.type === "text")?.text ?? "", isError: Boolean(result.isError), content };
     },
     async close() {
       await mcp.close();

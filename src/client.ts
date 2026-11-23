@@ -174,22 +174,27 @@ export interface SetParResult {
   value: unknown;
 }
 
-export interface TopPreviewResult {
-  path: string;
-  name: string;
-  type: string;
-  width: number;
-  height: number;
-  file: string;
+export interface ViewOptions {
+  size?: "small" | "medium" | "large";
+  format?: "jpg" | "png";
+  delay_frames?: number;
+  pulse?: string[];
+  save?: boolean;
 }
 
-export interface PanelPreviewResult {
+export interface ViewResult {
   path: string;
-  name: string;
   type: string;
-  width: number;
-  height: number;
-  file: string;
+  /** The captured image's size; `res` is a TOP's own resolution. */
+  image: [number, number];
+  res?: [number, number];
+  format: "jpg" | "png";
+  /** Set when the image is blank: all black, one flat colour, or transparent. */
+  note?: string;
+  /** Base64 image data, unless `save` was set. */
+  data?: string;
+  /** Where the image was saved, when `save` was set. */
+  file?: string;
 }
 
 export interface PanelClickResult {
@@ -288,6 +293,8 @@ export interface ClientOptions {
   fetch?: typeof globalThis.fetch;
   /** Milliseconds a request may take (default: $ACRO_TD_MCP_TIMEOUT_MS, else 60 s). */
   timeoutMs?: number;
+  /** Milliseconds between polls for a capture made on later frames (default 25). */
+  pollMs?: number;
 }
 
 // 127.0.0.1, not localhost: localhost can resolve to ::1 first, where TD doesn't listen
@@ -303,8 +310,10 @@ export class AcroMCPClient {
   private readonly cwd: string;
   private readonly fetchImpl: typeof globalThis.fetch;
   private readonly timeoutMs: number;
+  private readonly pollMs: number;
 
   constructor(options: ClientOptions = {}) {
+    this.pollMs = options.pollMs ?? 25;
     this.registryPath = options.registryPath ?? defaultRegistryPath();
     this.cwd = options.cwd ?? process.cwd();
     this.fetchImpl = options.fetch ?? globalThis.fetch;
@@ -500,38 +509,32 @@ export class AcroMCPClient {
     }) as Promise<SetParResult>;
   }
 
-  async getTopPreview(path: string): Promise<TopPreviewResult> {
-    const params = new URLSearchParams({ path });
-    return this.request(`/api/top?${params}`) as Promise<TopPreviewResult>;
-  }
-
-  async getPanelPreview(path: string): Promise<PanelPreviewResult> {
-    // Phase 1: Start capture
-    const startResp = (await this.request("/api/panel/start", {
+  /**
+   * An image of any operator. A TOP comes back at once; anything else, or a capture after
+   * delay_frames or a pulse, is made on later frames, so this polls until it's ready.
+   */
+  async view(path: string, options: ViewOptions = {}): Promise<ViewResult> {
+    const started = Date.now();
+    let reply = (await this.request("/api/view", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path }),
-    })) as { status: string; file?: string; error?: string };
-
-    if (startResp.error) {
-      throw new Error(startResp.error);
-    }
-
-    // Phase 2: Poll for result (max 20 attempts, 50ms apart = 1000ms total)
-    // Needs ~4 frames: set path, set resolution, save, cleanup
-    for (let i = 0; i < 20; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-
-      const result = (await this.request("/api/panel/result")) as {
-        status: string;
-      } & Partial<PanelPreviewResult>;
-
-      if (result.status === "ready") {
-        return result as PanelPreviewResult;
+      body: JSON.stringify({ path, ...options }),
+    })) as ViewResult | { status: "capturing"; id: number };
+    while ("status" in reply && reply.status === "capturing") {
+      if (Date.now() - started > this.timeoutMs) {
+        throw new TdError(`TouchDesigner didn't finish capturing ${path} within ${Math.round(this.timeoutMs / 1000)} s.`, 408);
       }
+      await new Promise((resolve) => setTimeout(resolve, this.pollMs));
+      reply = (await this.request(`/api/view/result?id=${reply.id}`)) as typeof reply;
     }
+    return reply as ViewResult;
+  }
 
-    throw new Error("Panel capture timed out");
+  async values(path: string, options: { grid?: number; compare_to?: string } = {}): Promise<Record<string, unknown>> {
+    const params = new URLSearchParams({ path });
+    if (options.grid !== undefined) params.set("grid", String(options.grid));
+    if (options.compare_to) params.set("compare_to", options.compare_to);
+    return this.request(`/api/values?${params}`) as Promise<Record<string, unknown>>;
   }
 
   async panelClick(

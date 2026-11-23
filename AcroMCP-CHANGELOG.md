@@ -3,6 +3,21 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- **New `td_view` shows any operator, replacing `td_top_preview` and `td_panel_preview`** (a breaking change).
+  - The image comes back in the reply for the model to see, so no second call is needed to open a file.
+  - A TOP is captured in the same request, through a new `view_select` TOP in the component, at 256, 512 or 1024 pixels on its long side, as a JPEG of about 15 KB at 512.
+  - Anything else (a CHOP, SOP, DAT or panel) is captured through its viewer as a PNG a few frames later.
+  - A note says when the image is all black, one flat colour, or transparent.
+  - `delay_frames` waits first, `pulse` presses parameters such as a reset first, and `save` returns a file path instead.
+  - Waits run on the UI clock, so they work while the timeline is paused.
+- **New `td_values` gives numbers instead of pictures:**
+  - a TOP's mean, range and a grid of cell colours;
+  - each CHOP channel's minimum, maximum, mean and last value;
+  - point and primitive counts for SOPs and POPs;
+  - a DAT's first rows;
+  - a component's children by family.
+  `compare_to` gives the difference from another operator of the same family.
+- **`td_panel_click` takes `clicks` and a `button` name** in place of three button flags.
 - **Follow, on by default:** the network editor follows the agent's work. After a write, the first network editor pane glides to the operators it made or changed, moving into their network if needed. It waits two frames on the UI clock, so it works while the timeline is paused, and it stops gliding when you pan or zoom. `Follow` and `Follow Time` on the new MCP page turn it off or change the glide's length.
 - **One undo step per call:** every call that changes TouchDesigner is now one undo step named after its tool (`AcroMCP: td_execute`, `AcroMCP: td_set_par`, `AcroMCP: td_panel_click`), so Ctrl+Z takes back a whole call. Before, nothing AcroMCP changed could be undone. Reads add no steps.
 - **`td_execute` runs code like a notebook cell:** the code shares one namespace, so its functions and comprehensions see its own names (before, they failed with NameError). The last line's value comes back when it's an expression. `me`, relative `op()` paths and `parent()` work from `from_op`. A failure comes back as a failed call with a traceback that starts at the code's own lines, plus anything printed before it, instead of a normal result holding AcroMCP's frames.

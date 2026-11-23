@@ -1,5 +1,6 @@
 from json import loads, dumps
 from io import StringIO
+import base64
 from datetime import datetime
 import os
 import secrets
@@ -140,21 +141,30 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             ('GET', '/api/children'):   self._handleChildren,
             ('GET', '/api/par'):        self._handleGetPar,
             ('POST', '/api/par'):       self._handleSetPar,
-            ('GET', '/api/top'):                self._handleTopPreview,
+            ('POST', '/api/view'):          self._handleView,
+            ('GET', '/api/view/result'):    self._handleViewResult,
+            ('GET', '/api/values'):         self._handleValues,
             ('GET', '/api/editor/pane'):        self._handleEditorPane,
             ('GET', '/api/editor/selection'):   self._handleEditorSelection,
             ('GET', '/api/bounds'):     self._handleBounds,
             ('GET', '/api/layout'):     self._handleLayout,
             ('GET', '/api/errors'):     self._handleErrors,
             ('GET', '/api/find-empty'): self._handleFindEmpty,
-            ('POST', '/api/panel/start'): self._handlePanelCaptureStart,
-            ('GET', '/api/panel/result'): self._handlePanelCaptureResult,
             ('POST', '/api/panel/click'): self._handlePanelClick,
         }
 
-        # Reference to persistent opviewer for panel captures (must exist in component)
+        # td_view: a Select TOP that scales TOPs, an OP Viewer TOP that renders anything
+        # else (both must exist in the component), captures waiting for later frames by
+        # id, and which capture has the OP Viewer
+        self._viewSelect = self.ownerComp.op('view_select')
         self._panelOpViewer = self.ownerComp.op('panel_opviewer')
-        self._panelCaptureState = None
+        self._views = {}
+        self._viewCount = 0
+        self._viewerBusy = None
+        try:
+            self._clearOldViews()
+        except Exception:
+            print(traceback.format_exc())
 
         # Per-session secret every request must carry. Set by _registerInstance();
         # until then all requests are rejected.
@@ -554,7 +564,7 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             'default': par.default,
             'type': par.style,
             'label': par.label,
-            'page': par.page.name,
+            'page': par.page.name if par.page is not None else None,
         })
 
     def _handleSetPar(self, request, response):
@@ -575,138 +585,330 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             'value': par.eval(),
         })
 
-    def _handleTopPreview(self, request, response):
-        path = self._getQueryParam(request, 'path')
-        if not path:
-            return self._jsonResponse(response, 400, {
-                'error': 'Missing "path" query parameter'
-            })
-
-        target = self._op(path)
-
-        if target.family != 'TOP':
-            return self._jsonResponse(response, 400, {
-                'error': f'Operator is not a TOP: {path} (family: {target.family})'
-            })
-
-        # save TOP to a temp PNG file
-        tmp_dir = tempfile.gettempdir()
-        filename = f'td_top_preview_{target.name}.png'
-        filepath = os.path.join(tmp_dir, filename)
-        target.save(filepath)
-
-        return self._jsonResponse(response, 200, {
-            'path': target.path,
-            'name': target.name,
-            'type': target.OPType,
-            'width': target.width,
-            'height': target.height,
-            'file': filepath,
-        })
-
     # -------------------------------------------------------------------------
-    # Panel Capture (Two-Phase)
+    # td_view: an image of any operator
     # -------------------------------------------------------------------------
 
-    def _resetPanelOpViewer(self):
-        """Reset opviewer to idle state (scheduled via run() after capture).
-        Does NOT clear state - state is cleared when starting a new capture."""
-        if self._panelOpViewer:
-            self._panelOpViewer.par.opviewer = ''
-            self._panelOpViewer.par.resolutionw = 4
-            self._panelOpViewer.par.resolutionh = 4
-
-    def _setPanelResolution(self):
-        """Set resolution after path is set."""
-        if self._panelCaptureState is None:
-            return
-        target = op(self._panelCaptureState['target_path'])
-        if target:
-            self._panelOpViewer.par.resolutionw = target.width if hasattr(target, 'width') else 1920
-            self._panelOpViewer.par.resolutionh = target.height if hasattr(target, 'height') else 1080
-        # Schedule save with extra time for panel content to render
-        run('args[0]._savePanelCapture()', self, delayRef=op('/ui'), delayFrames=2)
-
-    def _savePanelCapture(self):
-        """Save the captured image."""
-        if self._panelCaptureState is None:
-            return
-
-        filepath = self._panelCaptureState['file']
-        self._panelOpViewer.save(filepath)
-        self._panelCaptureState['width'] = self._panelOpViewer.width
-        self._panelCaptureState['height'] = self._panelOpViewer.height
-        self._panelCaptureState['ready'] = True
-
-        # Don't clear state here - keep it for polling. State is cleared when next capture starts.
-        # Schedule opviewer reset
-        run('args[0]._resetPanelOpViewer()', self, delayRef=op('/ui'), delayFrames=2)
-
-    def _handlePanelCaptureStart(self, request, response):
+    def _handleView(self, request, response):
+        """
+        A TOP with nothing to wait for comes back in this request: view_select scales it,
+        then it's read back and encoded. Anything else (or a TOP after delay_frames or a
+        pulse) is captured on later frames, timed on the UI clock so a paused timeline
+        doesn't hold it up; the client polls /api/view/result with the id.
+        """
         body = self._parseBody(request)
-        path = body.get('path')
-        if not path:
-            return self._jsonResponse(response, 400, {
-                'error': 'Missing "path" in request body'
-            })
+        target = self._op(body.get('path'))
+        size_name = body.get('size') or 'medium'
+        if size_name not in core.VIEW_SIZES:
+            raise ApiError(400, f'size must be one of: {", ".join(core.VIEW_SIZES)}')
+        fmt = body.get('format')
+        if fmt not in (None, 'jpg', 'png'):
+            raise ApiError(400, 'format must be jpg or png')
+        try:
+            delay = max(0, int(body.get('delay_frames') or 0))
+        except (TypeError, ValueError):
+            raise ApiError(400, 'delay_frames must be a whole number')
+        if self._pulse(body.get('pulse') or []):
+            delay = max(delay, 1)  # a pulse takes effect on the next frame
 
-        target = self._op(path)
+        self._viewCount += 1
+        job = {'id': self._viewCount, 'path': target.path, 'size': core.VIEW_SIZES[size_name],
+               'format': fmt, 'save': bool(body.get('save')), 'done': False}
+        if target.family == 'TOP' and not delay:
+            return self._jsonResponse(response, 200, self._viewTop(target, job))
 
-        if target.family != 'COMP':
-            return self._jsonResponse(response, 400, {
-                'error': f'Operator is not a COMP: {path} (family: {target.family})'
-            })
+        self._purgeViews()
+        self._views[job['id']] = job
+        step = '_viewTopLater' if target.family == 'TOP' else '_viewViewerStart'
+        # run() counts this frame as one, so delay + 1 lands `delay` frames on
+        run(f'args[0].{step}(args[1])', self, job['id'], delayRef=op('/ui'), delayFrames=delay + 1)
+        return self._jsonResponse(response, 202, {'status': 'capturing', 'id': job['id']})
 
-        # Check if capture in progress (not yet ready)
-        if self._panelCaptureState is not None and not self._panelCaptureState.get('ready'):
-            return self._jsonResponse(response, 409, {
-                'error': 'Capture already in progress'
-            })
+    def _handleViewResult(self, request, response):
+        try:
+            vid = int(self._getQueryParam(request, 'id'))
+        except (TypeError, ValueError):
+            raise ApiError(400, 'Missing or bad "id"')
+        job = self._views.get(vid)
+        if job is None:
+            raise ApiError(404, f'No capture {vid}: it was already collected, or never started')
+        if not job['done']:
+            return self._jsonResponse(response, 202, {'status': 'capturing', 'id': vid})
+        del self._views[vid]
+        if job.get('error'):
+            raise ApiError(job.get('status', 500), job['error'])
+        return self._jsonResponse(response, 200, job['result'])
 
-        # Generate output filepath
-        tmp_dir = tempfile.gettempdir()
-        filename = f'td_panel_preview_{target.name}.png'
-        filepath = os.path.join(tmp_dir, filename)
+    def _purgeViews(self, keep=20):
+        """Forget captures nobody collected, oldest first, so the table can't grow."""
+        for vid in sorted(self._views)[:-keep or None]:
+            if self._views[vid]['done']:
+                del self._views[vid]
 
-        # Store capture state
-        self._panelCaptureState = {
-            'target_path': target.path,
-            'target_name': target.name,
-            'target_type': target.OPType,
-            'file': filepath,
-            'ready': False,
-        }
+    def _pulse(self, specs):
+        """Pulse parameters given as "/path/to/op.parname"; all are checked before any is pulsed."""
+        if isinstance(specs, str):
+            specs = [specs]
+        pars = []
+        for spec in specs:
+            path, _, name = str(spec).rpartition('.')
+            if not path:
+                raise ApiError(400, f'pulse "{spec}" should look like "/path/to/op.parname"')
+            pars.append(self._par(self._op(path), name))
+        for par in pars:
+            par.pulse()
+        return len(pars)
 
-        # Frame 0: Set path only (resolution set after delay)
-        self._panelOpViewer.par.opviewer = target.path
+    def _viewFinish(self, vid, capture):
+        """Run one deferred capture step for job `vid`, keeping its result or error for the poll."""
+        job = self._views.get(vid)
+        if job is None:
+            return
+        try:
+            target = op(job['path'])
+            if target is None:
+                raise ApiError(404, f"{job['path']} was deleted before it could be captured")
+            job['result'] = capture(target, job)
+        except ApiError as e:
+            job['error'], job['status'] = str(e), e.status
+        except Exception as e:
+            job['error'] = f'{type(e).__name__}: {e}'
+        job['done'] = True
 
-        # Schedule resolution set with extra time for panel to load
-        run('args[0]._setPanelResolution()', self, delayRef=op('/ui'), delayFrames=2)
+    def _viewTopLater(self, vid):
+        self._viewFinish(vid, self._viewTop)
 
-        return self._jsonResponse(response, 202, {
-            'status': 'capturing',
-            'file': filepath,
-        })
+    def _viewTop(self, target, job):
+        sel = self._viewSelect
+        if sel is None or not sel.valid:
+            raise ApiError(500, 'AcroMCP has no view_select TOP; update AcroMCP.tox')
+        w, h = core.view_size(target.width, target.height, job['size'])
+        try:
+            sel.par.top = target.path
+            sel.par.resolutionw, sel.par.resolutionh = w, h
+            sel.cook(force=True)
+            return self._capture(sel, target, job)
+        finally:
+            # Idle again: no source, so it holds no reference and no texture
+            sel.par.top = ''
+            sel.par.resolutionw, sel.par.resolutionh = 4, 4
 
-    def _handlePanelCaptureResult(self, request, response):
-        if self._panelCaptureState is None:
-            return self._jsonResponse(response, 404, {
-                'error': 'No capture in progress'
-            })
+    def _viewViewerStart(self, vid):
+        """Point the OP Viewer at the operator; the capture comes a few frames later."""
+        job = self._views.get(vid)
+        if job is None:
+            return
+        if self._viewerBusy not in (None, vid):
+            # Another capture has the viewer: try again shortly
+            run('args[0]._viewViewerStart(args[1])', self, vid, delayRef=op('/ui'), delayFrames=3)
+            return
+        viewer = self._panelOpViewer
+        target = op(job['path'])
+        if viewer is None or not viewer.valid or target is None:
+            self._viewFinish(vid, lambda t, j: self._raiseView(viewer))
+            return
+        self._viewerBusy = vid
+        panel = getattr(target, 'isPanel', False)
+        aw, ah = core.viewer_aspect(target.width if panel else None, target.height if panel else None)
+        # A panel is captured at no more than its own size; anything else at the preset
+        scale = 1.0 if panel else 1000.0
+        w, h = core.view_size(aw * scale, ah * scale, job['size'])
+        viewer.par.opviewer = target.path
+        viewer.par.resolutionw, viewer.par.resolutionh = w, h
+        run('args[0]._viewViewerCapture(args[1])', self, vid, delayRef=op('/ui'), delayFrames=core.VIEWER_FRAMES)
 
-        if not self._panelCaptureState.get('ready'):
-            return self._jsonResponse(response, 202, {'status': 'capturing'})
+    def _raiseView(self, viewer):
+        if viewer is None or not viewer.valid:
+            raise ApiError(500, 'AcroMCP has no panel_opviewer TOP; update AcroMCP.tox')
+        raise ApiError(404, 'the operator was deleted before it could be captured')
 
-        state = self._panelCaptureState
-        return self._jsonResponse(response, 200, {
-            'status': 'ready',
-            'path': state['target_path'],
-            'name': state['target_name'],
-            'type': state['target_type'],
-            'width': state['width'],
-            'height': state['height'],
-            'file': state['file'],
-        })
+    def _viewViewerCapture(self, vid, tries=0, previous=None):
+        """Look at the OP Viewer every few frames until it has finished drawing, then capture it."""
+        viewer = self._panelOpViewer
+        job = self._views.get(vid)
+        pixels = None
+        try:
+            if job is not None and viewer is not None and viewer.valid:
+                pixels = viewer.numpyArray()
+                cover = float(pixels[..., 3].mean()) if pixels is not None else 0.0
+                if not core.viewer_settled(previous, cover) and tries + 1 < core.VIEWER_TRIES:
+                    run('args[0]._viewViewerCapture(args[1], args[2], args[3])', self, vid, tries + 1, cover,
+                        delayRef=op('/ui'), delayFrames=core.VIEWER_STEP)
+                    return
+            def capture(target, job):
+                job['viewer'] = True
+                return self._capture(viewer, target, job, pixels)
+            self._viewFinish(vid, capture)
+        except Exception:
+            self._viewFinish(vid, lambda t, j: self._raiseView(viewer))
+        self._viewerBusy = None
+        if viewer is not None and viewer.valid:
+            viewer.par.opviewer = ''
+            viewer.par.resolutionw, viewer.par.resolutionh = 4, 4
+
+    def _capture(self, top, target, job, pixels=None):
+        """Read `top` back once (unless given its pixels): check it isn't blank, encode it, return or save it."""
+        if pixels is None:
+            pixels = top.numpyArray()
+        if pixels is None:
+            raise ApiError(500, f'{target.path} gave no image')
+        rgb = pixels[..., :3]
+        note = core.blank_note(rgb.min(axis=(0, 1)).tolist(), rgb.max(axis=(0, 1)).tolist(),
+                               rgb.mean(axis=(0, 1)).tolist(),
+                               float(pixels[..., 3].max()) if pixels.shape[-1] > 3 else 1.0)
+        # JPEG for pictures; PNG for viewers, whose text and lines JPEG blurs
+        fmt = job['format'] or ('png' if job.get('viewer') else 'jpg')
+        data = self._encode(top, pixels, fmt)
+        result = {'path': target.path, 'type': target.OPType, 'image': [top.width, top.height], 'format': fmt}
+        if target.family == 'TOP':
+            result['res'] = [target.width, target.height]
+        if note:
+            result['note'] = note
+        if job['save']:
+            result['file'] = self._saveView(target.name, data, fmt)
+        else:
+            result['data'] = base64.b64encode(data).decode('ascii')
+        return result
+
+    def _encode(self, top, pixels, fmt):
+        """Encode pixels already read back with OpenCV (fast); TD's own encoder if that fails."""
+        try:
+            import cv2
+            import numpy
+            # numpyArray() is float RGBA with the bottom row first; OpenCV wants 8-bit BGR, top first
+            u8 = (numpy.clip(pixels[::-1, :, :3], 0.0, 1.0) * 255.0 + 0.5).astype(numpy.uint8)
+            params = ([cv2.IMWRITE_JPEG_QUALITY, 85] if fmt == 'jpg' else [cv2.IMWRITE_PNG_COMPRESSION, 3])
+            ok, buf = cv2.imencode('.' + fmt, numpy.ascontiguousarray(u8[:, :, ::-1]), params)
+            if ok:
+                return buf.tobytes()
+        except Exception:
+            pass
+        return bytes(top.saveByteArray('.' + fmt, quality=0.85))
+
+    def _saveView(self, name, data, fmt):
+        """Write a capture into this instance's view folder, keeping only the newest ones."""
+        folder = core.view_folder(tempfile.gettempdir(), os.getpid())
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, core.view_file_name(name, self._viewCount, fmt))
+        with open(path, 'wb') as f:
+            f.write(data)
+        try:
+            names = [(n, os.path.getmtime(os.path.join(folder, n))) for n in os.listdir(folder)]
+            for stale in core.stale_files(names):
+                os.remove(os.path.join(folder, stale))
+        except OSError:
+            pass
+        return path.replace('\\', '/')
+
+    def _clearOldViews(self):
+        """Remove view folders left by TouchDesigners that have exited."""
+        base = os.path.dirname(core.view_folder(tempfile.gettempdir(), os.getpid()))
+        if not os.path.isdir(base):
+            return
+        import shutil
+        for name in core.dead_view_folders(os.listdir(base), core.is_process_alive):
+            shutil.rmtree(os.path.join(base, name), ignore_errors=True)
+
+    # -------------------------------------------------------------------------
+    # td_values: numbers instead of pictures
+    # -------------------------------------------------------------------------
+
+    def _handleValues(self, request, response):
+        target = self._op(self._getQueryParam(request, 'path'))
+        try:
+            grid = min(16, max(1, int(self._getQueryParam(request, 'grid', '4'))))
+        except ValueError:
+            raise ApiError(400, 'grid must be a whole number')
+        values = self._values(target, grid)
+        other_path = self._getQueryParam(request, 'compare_to')
+        if other_path:
+            other = self._op(other_path, 'compare_to')
+            if other.family != target.family:
+                raise ApiError(400, f'compare_to must be a {target.family} like {target.path}, not a {other.family}')
+            theirs = self._values(other, grid)
+            values['compare_to'] = other.path
+            values['difference'] = self._difference(target.family, values, theirs)
+        return self._jsonResponse(response, 200, values)
+
+    def _values(self, o, grid):
+        d = {'path': o.path, 'type': o.OPType}
+        family = o.family
+        if family == 'TOP':
+            d.update(self._topValues(o, grid))
+        elif family == 'CHOP':
+            d.update({'chans': o.numChans, 'samples': o.numSamples, 'rate': core.compact_value(o.rate)})
+            data = o.numpyArray() if o.numChans else None
+            shown = o.chans()[:32]
+            d['channels'] = [core.channel_stats(c.name, data[i] if data is not None else []) for i, c in enumerate(shown)]
+            if o.numChans > len(shown):
+                d['more_channels'] = o.numChans - len(shown)
+        elif family in ('SOP', 'POP'):
+            count = lambda v: v() if callable(v) else v  # POPs have methods, SOPs properties
+            d['points'], d['prims'] = count(o.numPoints), count(o.numPrims)
+            try:
+                b = o.computeBounds()  # after the counts, which cook it
+                lo = [core.compact_value(v) for v in (b.min.x, b.min.y, b.min.z)]
+                hi = [core.compact_value(v) for v in (b.max.x, b.max.y, b.max.z)]
+                if lo != hi:  # a SOP's computeBounds() can come back empty (0,0,0); say nothing then
+                    d['bounds'] = {'min': lo, 'max': hi}
+            except Exception:
+                pass
+        elif family == 'DAT':
+            if o.isTable:
+                d['rows'], d['cols'] = o.numRows, o.numCols
+                d['first_rows'] = [[core.compact_value(c.val, 60) for c in row] for row in o.rows()[:10]]
+            else:
+                text = o.text
+                d['chars'], d['lines'] = len(text), text.count('\n') + (1 if text else 0)
+                d['start'] = core.compact_value(text, 500)
+        elif family == 'COMP':
+            counts = {}
+            for c in o.children:
+                counts[c.family] = counts.get(c.family, 0) + 1
+            d['children'] = counts
+        else:
+            d['note'] = f'td_values has nothing to measure on a {family}; td_view shows it'
+        return d
+
+    def _topValues(self, top, grid):
+        """Mean, range and a grid of cell averages from a small copy (view_select, mipmapped)."""
+        sel = self._viewSelect
+        if sel is None or not sel.valid:
+            raise ApiError(500, 'AcroMCP has no view_select TOP; update AcroMCP.tox')
+        w, h = core.view_size(top.width, top.height, max(64, grid * 16))
+        try:
+            sel.par.top = top.path
+            sel.par.resolutionw, sel.par.resolutionh = w, h
+            sel.cook(force=True)
+            pixels = sel.numpyArray()
+        finally:
+            sel.par.top = ''
+            sel.par.resolutionw, sel.par.resolutionh = 4, 4
+        import numpy
+        rgba = pixels[::-1]  # top row first
+        rgb = rgba[..., :3]
+        r = lambda arr: [round(float(v), 4) for v in arr]
+        cells = [[r(block.reshape(-1, 3).mean(axis=0)) for block in numpy.array_split(band, grid, axis=1)]
+                 for band in numpy.array_split(rgb, grid, axis=0)]
+        out = {'res': [top.width, top.height], 'mean': r(rgba.reshape(-1, 4).mean(axis=0)),
+               'min': r(rgb.reshape(-1, 3).min(axis=0)), 'max': r(rgb.reshape(-1, 3).max(axis=0)),
+               'grid': core.grid_rows(cells)}
+        note = core.blank_note(out['min'], out['max'], out['mean'][:3], float(rgba[..., 3].max()))
+        if note:
+            out['note'] = note
+        return out
+
+    def _difference(self, family, mine, theirs):
+        if family == 'TOP':
+            return core.compare_grids(mine['grid'], theirs['grid'])
+        if family == 'CHOP':
+            return core.compare_channels(mine['channels'], theirs['channels'])
+        if family in ('SOP', 'POP'):
+            return {'points': theirs['points'] - mine['points'], 'prims': theirs['prims'] - mine['prims']}
+        if family == 'DAT':
+            same = {k: mine.get(k) == theirs.get(k) for k in ('rows', 'cols', 'first_rows', 'chars', 'start') if k in mine}
+            return {'same': all(same.values())}
+        return None
 
     def _handlePanelClick(self, request, response):
         """Simulate a mouse click on a panel COMP at normalized coordinates."""

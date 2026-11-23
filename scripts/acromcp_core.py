@@ -468,6 +468,125 @@ def closest(name, candidates, n=3):
 
 
 # -----------------------------------------------------------------------------
+# Images and values (td_view, td_values)
+# -----------------------------------------------------------------------------
+
+# td_view's sizes: the longest side in pixels. Images never grow past their source.
+VIEW_SIZES = {'small': 256, 'medium': 512, 'large': 1024}
+
+# An OP Viewer TOP takes a varying number of frames to draw what it's pointed at: a CHOP
+# graph was black after 3 and drawn by 10, a table half drawn at 10 (PROBES.md, Images).
+# So the first look comes VIEWER_FRAMES on (as run(delayFrames=...), which counts the
+# current frame), then every VIEWER_STEP frames until viewer_settled(), at most VIEWER_TRIES times.
+VIEWER_FRAMES = 5
+VIEWER_STEP = 3
+VIEWER_TRIES = 8
+
+
+def viewer_settled(previous, current, tolerance=0.01):
+    """
+    True once an OP Viewer has drawn: something covers the image (`current` is the mean
+    alpha, 0 to 1) and the covered share hasn't changed since the previous look.
+    """
+    return previous is not None and current > 0 and abs(current - previous) <= tolerance
+
+# How many captures td_view keeps on disk when asked to save them
+VIEW_FILES_KEPT = 50
+
+
+def view_size(width, height, size):
+    """The capture resolution for a `size` preset: the longest side at most `size`, aspect kept."""
+    width, height = max(1, int(width)), max(1, int(height))
+    scale = min(1.0, float(size) / max(width, height))
+    return max(1, int(round(width * scale))), max(1, int(round(height * scale)))
+
+
+def viewer_aspect(width=None, height=None):
+    """The aspect an OP Viewer capture uses: a panel's own, else 16:9 (graphs, tables, geometry)."""
+    if width and height and width > 0 and height > 0:
+        return float(width), float(height)
+    return 16.0, 9.0
+
+
+def blank_note(minimum, maximum, mean, alpha_max=1.0, step=1.0 / 255):
+    """
+    A note when an image shows nothing useful: fully transparent, all black, or one flat
+    colour. `minimum`, `maximum` and `mean` are per-channel RGB values from 0 to 1.
+    None when the image has any variation.
+    """
+    if alpha_max < step:
+        return 'The image is fully transparent.'
+    if all(hi - lo < step for lo, hi in zip(minimum, maximum)):
+        if max(maximum) < step:
+            return 'The image is all black.'
+        return 'The image is one flat colour: rgb(%d, %d, %d).' % tuple(int(round(m * 255)) for m in mean)
+    return None
+
+
+def grid_rows(cells, digits=3):
+    """A sample grid for a reply, top row first, values rounded. `cells` is rows of RGB triples."""
+    return [[[round(float(v), digits) for v in cell] for cell in row] for row in cells]
+
+
+def channel_stats(name, samples, digits=4):
+    """Min, max, mean and last value of one CHOP channel's samples."""
+    samples = [float(s) for s in samples]
+    if not samples:
+        return {'name': name}
+    r = lambda v: compact_value(round(v, digits))
+    return {'name': name, 'min': r(min(samples)), 'max': r(max(samples)),
+            'mean': r(sum(samples) / len(samples)), 'last': r(samples[-1])}
+
+
+def compare_grids(a, b):
+    """How two sample grids differ: the mean and largest absolute difference over every cell and channel."""
+    diffs = [abs(x - y) for ra, rb in zip(a, b) for ca, cb in zip(ra, rb) for x, y in zip(ca, cb)]
+    if not diffs:
+        return None
+    return {'mean_abs': round(sum(diffs) / len(diffs), 4), 'max_abs': round(max(diffs), 4)}
+
+
+def compare_channels(a, b):
+    """Per-channel difference of two CHOPs' stats, matched by name: how far each mean and last value moved."""
+    by_name = {c['name']: c for c in b}
+    out = []
+    for c in a:
+        other = by_name.get(c['name'])
+        if other is None or 'mean' not in c or 'mean' not in other:
+            continue
+        out.append({'name': c['name'],
+                    'mean': compact_value(round(other['mean'] - c['mean'], 4)),
+                    'last': compact_value(round(other['last'] - c['last'], 4))})
+    return out
+
+
+def view_file_name(op_name, counter, fmt):
+    """A capture's file name: unique per capture, and readable."""
+    safe = ''.join(ch if ch.isalnum() or ch in '_-' else '_' for ch in op_name)[:40] or 'view'
+    return '%s_%04d.%s' % (safe, counter, fmt)
+
+
+def view_folder(temp_dir, pid):
+    """Where one TouchDesigner instance saves td_view captures."""
+    return os.path.join(temp_dir, 'acro-td-mcp', 'views-%d' % pid)
+
+
+def dead_view_folders(names, alive):
+    """The view folders (of `names`) whose TouchDesigner has exited, given alive(pid)."""
+    dead = []
+    for name in names:
+        if name.startswith('views-') and name[6:].isdigit() and not alive(int(name[6:])):
+            dead.append(name)
+    return dead
+
+
+def stale_files(names_with_times, keep=VIEW_FILES_KEPT):
+    """The names to delete so only the newest `keep` remain, given (name, modified time) pairs."""
+    newest_first = sorted(names_with_times, key=lambda nt: nt[1], reverse=True)
+    return [name for name, _ in newest_first[keep:]]
+
+
+# -----------------------------------------------------------------------------
 # Follow: keep the network editor on what a write made or changed
 # -----------------------------------------------------------------------------
 

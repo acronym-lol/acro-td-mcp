@@ -26,6 +26,9 @@ export type Route = (req: RecordedRequest) => FakeReply | Promise<FakeReply>;
 
 export const FAKE_TOKEN = "fake-token-3f9c1e7d";
 
+/** Stand-in base64 image data for td_view replies. */
+export const FAKE_IMAGE = Buffer.from("not really a jpeg").toString("base64");
+
 export interface FakeTD {
   port: number;
   /** Folder that holds the registry file; also the fake project's path. */
@@ -47,15 +50,16 @@ function defaultRoutes(): Map<string, Route> {
     ["GET /api/children", (r) => ({ body: { path: r.query.path ?? "/", children: [] } })],
     ["GET /api/par", (r) => ({ body: { name: r.query.name, value: 1, default: 0, type: "Float", label: "X", page: "P" } })],
     ["POST /api/par", (r) => ({ body: { ok: true, name: (r.body as any).name, value: (r.body as any).value } })],
-    ["GET /api/top", (r) => ({ body: { path: r.query.path, name: "out1", type: "nullTOP", width: 64, height: 64, file: "/tmp/x.png" } })],
+    // A 1x1 JPEG-ish payload is enough: the server passes it through untouched
+    ["POST /api/view", (r) => ({ body: { path: (r.body as any).path, type: "nullTOP", image: [1, 1], res: [64, 64], format: "jpg", data: FAKE_IMAGE } })],
+    ["GET /api/view/result", ok({ path: "/p", type: "containerCOMP", image: [4, 3], format: "png", data: FAKE_IMAGE })],
+    ["GET /api/values", (r) => ({ body: { path: r.query.path, type: "nullTOP", res: [64, 64], mean: [0.5, 0.5, 0.5, 1] } })],
     ["GET /api/editor/pane", ok({ pane: null })],
     ["GET /api/editor/selection", ok({ operators: [] })],
     ["GET /api/bounds", (r) => ({ body: { path: r.query.path, name: "n", bounds: { x: 0, y: 0, width: 1, height: 1, docked: [] } } })],
     ["GET /api/layout", (r) => ({ body: { path: r.query.path ?? "/", children: [] } })],
     ["GET /api/errors", (r) => ({ body: { path: r.query.path ?? "/", count: 0, errors: [] } })],
     ["GET /api/find-empty", (r) => ({ body: { path: r.query.path, position: { x: 0, y: 0 } } })],
-    ["POST /api/panel/start", ok({ status: "capturing", file: "/tmp/p.png" })],
-    ["GET /api/panel/result", ok({ status: "ready", path: "/p", name: "p", type: "containerCOMP", width: 10, height: 10, file: "/tmp/p.png" })],
     ["POST /api/panel/click", (r) => ({ body: { ok: true, path: (r.body as any).path, u: (r.body as any).u, v: (r.body as any).v, clickCount: 1 } })],
   ]);
 }
