@@ -48,8 +48,10 @@ function defaultRoutes(): Map<string, Route> {
     ["POST /api/exec", (r) => ({ body: { success: true, result: 2, type: "int", stdout: "", stderr: "", from_op: "/", echo: r.body } })],
     ["GET /api/op", (r) => ({ body: { op: { name: "noise1", path: r.query.path, type: "noiseTOP", family: "TOP", params: {} } } })],
     ["GET /api/children", (r) => ({ body: { path: r.query.path ?? "/", children: [] } })],
-    ["GET /api/par", (r) => ({ body: { name: r.query.name, value: 1, default: 0, type: "Float", label: "X", page: "P" } })],
-    ["POST /api/par", (r) => ({ body: { ok: true, name: (r.body as any).name, value: (r.body as any).value } })],
+    ["POST /api/par", (r) => ({ body: { path: (r.body as any).path, set: (r.body as any).pars } })],
+    ["POST /api/dat", (r) => ({ body: { path: (r.body as any).path, lines: 1, range: [1, 1], text: "x" } })],
+    ["GET /api/perf", (r) => ({ body: { path: r.query.path ?? "/", fps_target: 60, slowest: [] } })],
+    ["GET /api/members", (r) => ({ body: { class: r.query.name, members: [{ name: "eval", kind: "method", doc: "The value." }] } })],
     // A 1x1 JPEG-ish payload is enough: the server passes it through untouched
     ["POST /api/view", (r) => ({ body: { path: (r.body as any).path, type: "nullTOP", image: [1, 1], res: [64, 64], format: "jpg", data: FAKE_IMAGE } })],
     ["GET /api/view/result", ok({ path: "/p", type: "containerCOMP", image: [4, 3], format: "png", data: FAKE_IMAGE })],

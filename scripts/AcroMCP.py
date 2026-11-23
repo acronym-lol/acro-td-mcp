@@ -139,8 +139,10 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             ('POST', '/api/exec'):      self._handleExec,
             ('GET', '/api/op'):         self._handleOp,
             ('GET', '/api/children'):   self._handleChildren,
-            ('GET', '/api/par'):        self._handleGetPar,
             ('POST', '/api/par'):       self._handleSetPar,
+            ('POST', '/api/dat'):       self._handleDat,
+            ('GET', '/api/perf'):       self._handlePerf,
+            ('GET', '/api/members'):    self._handleMembers,
             ('POST', '/api/view'):          self._handleView,
             ('GET', '/api/view/result'):    self._handleViewResult,
             ('GET', '/api/values'):         self._handleValues,
@@ -440,7 +442,22 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             return repr(value)
 
     def _handleOp(self, request, response):
+        """
+        An operator's summary; with `pars` (a pattern), full details of the matching
+        parameters instead. With `type` instead of a path, the parameters of that operator type.
+        """
+        pattern = self._getQueryParam(request, 'pars')
+        kind = self._getQueryParam(request, 'type')
+        if kind and not self._getQueryParam(request, 'path'):
+            return self._jsonResponse(response, 200, self._typeInfo(kind, pattern))
         target = self._op(self._getQueryParam(request, 'path'))
+        if pattern:
+            pars = self._matchPars(target, pattern)
+            if not pars:
+                alike = core.closest(str(pattern).split()[0].strip('*,'), [p.name for p in target.pars()])
+                raise ApiError(404, f'{target.path} has no parameter matching "{pattern}".'
+                                    + (f" Closest: {', '.join(alike)}." if alike else ''))
+            return self._jsonResponse(response, 200, {'path': target.path, 'type': target.OPType, 'pars': pars})
         every = str(self._getQueryParam(request, 'all', 'false')).lower() == 'true'
         return self._jsonResponse(response, 200, self._opSummary(target, every))
 
@@ -570,33 +587,322 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             listed.append(entry)
         return self._jsonResponse(response, 200, {'path': target.path, 'children': listed})
 
-    def _handleGetPar(self, request, response):
-        target = self._op(self._getQueryParam(request, 'path'))
-        par = self._par(target, self._getQueryParam(request, 'name'))
-        return self._jsonResponse(response, 200, {
-            'name': par.name,
-            'value': par.eval(),
-            'default': par.default,
-            'type': par.style,
-            'label': par.label,
-            'page': par.page.name if par.page is not None else None,
-        })
-
     def _handleSetPar(self, request, response):
+        """
+        Set parameters from a map, {name: value}, in one undo step. A value is a constant,
+        or {"expr"}, {"bind"}, {"reset": true}, {"pulse": true} or {"unbind": true}; a
+        sequence's name takes a list of blocks. The old single name/value body still works.
+        """
         body = self._parseBody(request)
-        value = body.get('value')
         target = self._op(body.get('path'))
-        par = self._par(target, body.get('name'))
-        if value is None:
-            raise ApiError(400, 'Missing "value"')
-
+        pars = body.get('pars')
+        if pars is None and body.get('name'):
+            pars = {body['name']: body.get('value')}
+        if not isinstance(pars, dict) or not pars:
+            raise ApiError(400, '"pars" must be an object of parameter names and values')
+        if any(v is None for v in pars.values()):
+            raise ApiError(400, 'A parameter value is missing (null)')
         with core.undo_block(ui.undo, self._undoName('td_set_par'), self._undoOn(body)):
-            par.val = value
-        reply = {'ok': True, 'name': par.name, 'value': par.eval()}
+            done, failed = self._setParValues(target, pars)
+        if failed:
+            raise ApiError(422, f'{target.path}: ' + (f"set {', '.join(done)}, but " if done else '')
+                           + 'these failed:\n- ' + '\n- '.join(failed))
+        reply = {'path': target.path, 'set': {n: self._parNow(target, n) for n in done}}
         check = self._afterWrite([], [target])
         if check:
             reply['check'] = check
         return self._jsonResponse(response, 200, reply)
+
+    def _parNow(self, o, name):
+        seq = self._sequence(o, name)
+        if seq is not None:  # a sequence (which can share its name with a parameter): its block count
+            return {'blocks': seq.numBlocks}
+        par = getattr(o.par, name, None)
+        return core.par_summary(par) if par is not None else None
+
+    def _sequence(self, o, name):
+        try:
+            return getattr(o.seq, name) if name in [s.name for s in o.seq] else None
+        except Exception:
+            return None
+
+    def _setParValues(self, o, pars):
+        """Set each of `pars` on o; returns (names done, failure messages). A sequence takes a list of blocks."""
+        done, failed = [], []
+        for name, value in pars.items():
+            try:
+                seq = self._sequence(o, name) if isinstance(value, list) else None
+                if seq is not None:
+                    seq.numBlocks = max(1, len(value))
+                    for i, block in enumerate(value):
+                        if not isinstance(block, dict):
+                            raise ApiError(400, f'{o.name}.{name}[{i}] must be an object of block parameters')
+                        for suffix, v in block.items():
+                            self._setParValue(o, f'{name}{i}{suffix}', v)
+                else:
+                    self._setParValue(o, name, value)
+                done.append(name)
+            except ApiError as e:
+                failed.append(str(e))
+        return done, failed
+
+    # -------------------------------------------------------------------------
+    # td_op's parameter details, and operator types
+    # -------------------------------------------------------------------------
+
+    def _parDetail(self, p):
+        """Everything about one parameter: value, default, label, style, page, menu items, what drives it."""
+        d = {'value': core.compact_value(p.eval()), 'default': core.compact_value(p.default),
+             'label': p.label, 'style': p.style}
+        if p.page is not None:
+            d['page'] = p.page.name
+        mode = p.mode.name
+        if mode == 'EXPRESSION':
+            d['expr'] = p.expr
+        elif mode == 'BIND':
+            d['bind'] = p.bindExpr
+        elif mode == 'EXPORT':
+            d['export'] = getattr(p.exportOP, 'path', None)
+        if p.isMenu:
+            # A menu filled in when its operator cooks is empty (None) on one that never has
+            names, labels = list(p.menuNames or []), list(p.menuLabels or [])
+            d['menu'] = names if [n.lower() for n in names] == [l.lower() for l in labels] else \
+                [f'{n} ({l})' for n, l in zip(names, labels)]
+        if p.isNumber:
+            if p.clampMin or p.clampMax:
+                d['range'] = [core.compact_value(p.min) if p.clampMin else None,
+                              core.compact_value(p.max) if p.clampMax else None]
+        return d
+
+    def _matchPars(self, o, pattern):
+        """Parameters whose names match a pattern list: "resolution*", "tx ty", "Bands,Exposure"."""
+        patterns = [p for p in str(pattern).replace(',', ' ').split() if p]
+        found = o.pars(*patterns) if patterns else []
+        return {p.name: self._parDetail(p) for p in found if p.style not in ('Header',)}
+
+    def _typeInfo(self, kind, pattern=None):
+        """
+        The parameters of an operator type, read from a probe operator made in a COMP that
+        doesn't cook and removed a couple of frames later. Kept, so each type is made once.
+        """
+        import td
+        if kind not in self._opTypes():
+            alike = core.closest(str(kind), self._opTypes())
+            raise ApiError(400, f'Unknown operator type "{kind}".' + (f" Closest: {', '.join(alike)}." if alike else ''))
+        cache = self.__dict__.setdefault('_typeCache', {})
+        if kind not in cache:
+            holder = self.ownerComp.op('_probe')
+            if holder is None:
+                holder = self.ownerComp.create(baseCOMP, '_probe')
+                holder.allowCooking = False
+                holder.expose = False
+                holder.nodeX, holder.nodeY = -600, -600
+                run("op(args[0]).destroy() if op(args[0]) else None", holder.path,
+                    delayRef=op('/ui'), delayFrames=3)
+            probe = holder.create(getattr(td, kind))
+            cache[kind] = {
+                'family': probe.family,
+                'inputs': len(probe.inputConnectors),
+                'pars': {p.name: self._parDetail(p) for p in probe.pars() if p.style not in ('Header', 'Pulse')
+                         and not p.name.startswith('pageindex')},
+                'pulses': [p.name for p in probe.pars() if p.style == 'Pulse'],
+            }
+        info = cache[kind]
+        out = {'type': kind, 'family': info['family'], 'inputs': info['inputs']}
+        if pattern:
+            import fnmatch
+            pats = [p.lower() for p in str(pattern).replace(',', ' ').split() if p]
+            out['pars'] = {n: d for n, d in info['pars'].items() if any(fnmatch.fnmatch(n.lower(), q) for q in pats)}
+        else:
+            # Without a pattern, just the names by page, with defaults: the details come with `pars`
+            pages = {}
+            for n, d in info['pars'].items():
+                pages.setdefault(d.get('page') or '', {})[n] = d['default']
+            out['pages'] = pages
+            if info['pulses']:
+                out['pulses'] = info['pulses']
+        return out
+
+    # -------------------------------------------------------------------------
+    # td_dat: read and edit text and tables
+    # -------------------------------------------------------------------------
+
+    def _handleDat(self, request, response):
+        """
+        Read a DAT (all of it or a range of lines or rows), or edit it: replace everything,
+        replace a range, or find and replace. A DAT synced to a file keeps the file's line
+        endings: TouchDesigner rewrites it with CRLF otherwise (PROBES.md, DATs).
+        """
+        body = self._parseBody(request)
+        dat = self._op(body.get('path'))
+        if dat.family != 'DAT':
+            raise ApiError(400, f'{dat.path} is a {dat.OPType}, not a DAT')
+        text, rng = body.get('text'), body.get('range')
+        find, replace = body.get('find'), body.get('replace')
+        if rng is not None:
+            if not (isinstance(rng, list) and len(rng) == 2 and all(isinstance(v, int) for v in rng)):
+                raise ApiError(400, 'range is [first, last], counted from 1 (lines, or rows of a table)')
+        if find is not None and (not isinstance(find, str) or not find or not isinstance(replace, str)):
+            raise ApiError(400, 'find needs a non-empty string, and replace a string')
+        if text is None and find is None:
+            return self._jsonResponse(response, 200, self._readDat(dat, rng))
+
+        old = dat.text
+        if find is not None:
+            count = old.count(find)
+            if count == 0:
+                raise ApiError(404, f'{dat.path} has no "{find}" in it')
+            new = old.replace(find, replace)
+        elif rng is not None:
+            lines = old.split('\n')
+            ending = old.endswith('\n')
+            if ending:
+                lines = lines[:-1]
+            first, last = rng
+            if not (1 <= first <= len(lines) + 1 and first - 1 <= last <= len(lines)):
+                raise ApiError(400, f'range {rng} is outside {dat.path}, which has {len(lines)} lines')
+            new_lines = [] if text == '' else str(text).split('\n')
+            if new_lines and new_lines[-1] == '':
+                new_lines = new_lines[:-1]
+            lines[first - 1:last] = new_lines
+            new = '\n'.join(lines) + ('\n' if ending else '')
+            count = None
+        else:
+            new, count = str(text), None
+        synced = self._syncedFile(dat)
+        newline = self._fileNewline(synced) if synced else None
+        try:
+            with core.undo_block(ui.undo, self._undoName('td_dat'), self._undoOn(body)) as recording:
+                dat.text = new
+                if recording:
+                    # TouchDesigner doesn't record DAT text in an undo block (PROBES.md, Undo),
+                    # so the step carries a callback that puts the text back
+                    ui.undo.addCallback(self._datUndo, {'path': dat.path, 'old': old, 'new': new,
+                                                        'file': synced, 'newline': newline})
+        except Exception as e:
+            raise ApiError(400, f"{dat.path} can't be edited ({e}); its content may come from its inputs or parameters")
+        reply = {'path': dat.path}
+        if count is not None:
+            reply['replaced'] = count
+        reply.update({k: v for k, v in self._readDat(dat, None, summary=True).items() if k != 'path'})
+        if synced:
+            self._writeSynced(synced, dat.text, newline)
+            reply['file'] = synced
+        check = self._afterWrite([], [dat])
+        if check:
+            reply['check'] = check
+        return self._jsonResponse(response, 200, reply)
+
+    def _datUndo(self, isUndo, info):
+        """Undo or redo a td_dat edit, keeping a synced file's line endings."""
+        dat = op(info['path'])
+        if dat is None:
+            return
+        dat.text = info['old'] if isUndo else info['new']
+        if info.get('file'):
+            try:
+                self._writeSynced(info['file'], dat.text, info['newline'])
+            except ApiError:
+                pass
+
+    def _readDat(self, dat, rng, summary=False):
+        if dat.isTable:
+            out = {'path': dat.path, 'rows': dat.numRows, 'cols': dat.numCols}
+            if summary:
+                return out
+            first, last = rng or [1, min(dat.numRows, 100)]
+            out['range'] = [first, last]
+            out['cells'] = [[c.val for c in row] for row in dat.rows()[first - 1:last]]
+            return out
+        text = dat.text
+        lines = text.split('\n')
+        if text.endswith('\n'):
+            lines = lines[:-1]
+        out = {'path': dat.path, 'lines': len(lines)}
+        if summary:
+            return out
+        first, last = rng or [1, len(lines)]
+        out['range'] = [first, last]
+        chunk = '\n'.join(lines[first - 1:last])
+        if len(chunk) > 60000:
+            chunk = chunk[:60000]
+            out['note'] = 'Cut at 60,000 characters: ask for a range'
+        out['text'] = chunk
+        return out
+
+    def _syncedFile(self, dat):
+        """The file a DAT is synced to, or None."""
+        sync = getattr(dat.par, 'syncfile', None)
+        path = getattr(dat.par, 'file', None)
+        if sync is None or path is None or not sync.eval() or not path.eval():
+            return None
+        return str(path.eval())
+
+    def _fileNewline(self, path):
+        try:
+            with open(path, 'rb') as f:
+                return '\r\n' if b'\r\n' in f.read() else '\n'
+        except OSError:
+            return '\n'
+
+    def _writeSynced(self, path, text, newline):
+        """Write a synced DAT's file ourselves, with the line endings it had."""
+        try:
+            data = text.replace('\r\n', '\n')
+            if newline == '\r\n':
+                data = data.replace('\n', '\r\n')
+            with open(path, 'w', encoding='utf-8', newline='') as f:
+                f.write(data)
+        except OSError as e:
+            raise ApiError(500, f'The DAT changed, but writing {path} failed: {e}')
+
+    # -------------------------------------------------------------------------
+    # td_perf, and Python members for td_help
+    # -------------------------------------------------------------------------
+
+    def _handlePerf(self, request, response):
+        """What costs time: the frame, and the operators that cooked lately, slowest first."""
+        target = self._op(self._getQueryParam(request, 'path', '/'))
+        try:
+            top = min(50, max(1, int(self._getQueryParam(request, 'top', '10'))))
+        except ValueError:
+            raise ApiError(400, 'top must be a whole number')
+        now = absTime.frame
+        inside_system = core.td_system_path(target.path)
+        everything = [c for c in target.findChildren() if inside_system or not core.td_system_path(c.path)]
+        recent = [c for c in everything if c.cookAbsFrame >= now - 2]
+        cost = lambda c: c.cpuCookTime + c.gpuCookTime
+        recent.sort(key=cost, reverse=True)
+        step = absTime.stepSeconds
+        return self._jsonResponse(response, 200, {
+            'path': target.path,
+            'fps_target': project.cookRate,
+            'fps_now': round(1.0 / step, 1) if step else None,
+            'frame_ms': round(step * 1000, 2) if step else None,
+            'operators': len(everything),
+            'cooking': len(recent),
+            'cook_ms': round(sum(cost(c) for c in recent), 3),
+            'slowest': [{'path': c.path, 'type': c.OPType, 'cpu_ms': round(c.cpuCookTime, 3),
+                         'gpu_ms': round(c.gpuCookTime, 3)} for c in recent[:top]],
+        })
+
+    def _handleMembers(self, request, response):
+        """The Python members of a TouchDesigner class or operator type, with the first line of each doc."""
+        import td
+        name = (self._getQueryParam(request, 'name') or '').strip().replace(' Class', '').replace(' ', '')
+        cls = getattr(td, name, None)
+        if not isinstance(cls, type):
+            lower = {n.lower(): n for n in dir(td) if isinstance(getattr(td, n, None), type)}
+            cls = getattr(td, lower.get(name.lower(), ''), None)
+        if not isinstance(cls, type):
+            raise ApiError(404, f'No TouchDesigner class {name}. Try a class like Par, OP, COMP, or a type like noiseTOP.')
+        members = []
+        for m in sorted(n for n in dir(cls) if not n.startswith('_')):
+            attr = getattr(cls, m, None)
+            doc = (getattr(attr, '__doc__', None) or '').strip().split('\n')[0][:160]
+            kind = 'method' if callable(attr) and not isinstance(attr, property) else 'member'
+            members.append({'name': m, 'kind': kind, 'doc': doc})
+        return self._jsonResponse(response, 200, {'class': cls.__name__, 'members': members[:300]})
 
     # -------------------------------------------------------------------------
     # The check after writes
@@ -610,16 +916,17 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         return {'name': o.name, 'x': o.nodeX, 'y': o.nodeY, 'w': o.nodeWidth, 'h': o.nodeHeight,
                 'dock': dock.name if dock is not None else None}
 
-    def _tidyCheck(self, made, changed=()):
+    def _tidyCheck(self, made, changed=(), moved=()):
         """
-        After a write, for the operators it made or changed: overlaps, operators left at
-        0,0 and docked operators far from their host in their networks, and their errors
-        (new ones are cooked first, so errors show now rather than next frame).
+        After a write: for the operators it made or moved, overlaps, operators left at 0,0
+        and docked operators far from their host; for everything it touched, errors (new
+        ones are cooked first, so errors show now rather than next frame). Operators it
+        only changed aren't judged on layout: the write didn't put them there.
         None when there's nothing to say.
         """
         own = self.ownerComp.path
         touched, seen = [], set()
-        for o in list(made) + list(changed):
+        for o in list(made) + list(moved) + list(changed):
             if (o is None or not o.valid or o.id in seen or o.parent() is None
                     or core.follow_skipped(o.path, own)):
                 continue
@@ -628,9 +935,11 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         if not touched:
             return None
         out = {}
+        placed = {o.id for o in list(made) + list(moved) if o is not None and o.valid}
         networks = {}
         for o in touched:
-            networks.setdefault(o.parent().path, []).append(o.name)
+            if o.id in placed:
+                networks.setdefault(o.parent().path, []).append(o.name)
         layout = {}
         for net_path, names in list(networks.items())[:4]:
             net = op(net_path)
@@ -1104,13 +1413,13 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             print(traceback.format_exc())
             return []
 
-    def _afterWrite(self, made, changed=()):
-        """Follow what a write made or changed, and check it: returns the check for the reply, or None."""
-        touched = [o for o in list(made) + list(changed) if o is not None and o.valid]
+    def _afterWrite(self, made, changed=(), moved=()):
+        """Follow what a write made, changed or moved, and check it: returns the check for the reply, or None."""
+        touched = [o for o in list(made) + list(moved) + list(changed) if o is not None and o.valid]
         if touched and self._followOn():
             self._followLater(touched)
         try:
-            return self._tidyCheck(made, changed)
+            return self._tidyCheck(made, changed, moved)
         except Exception:
             print(traceback.format_exc())
             return None
@@ -1325,7 +1634,8 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         made = self._scanEnd() if scanning else []
         created = [s['name'] for s in plan if s['new']]
         updated = [s['name'] for s in plan if not s['new']]
-        check = self._afterWrite(made, [s['op'] for s in plan if not s['new']])
+        check = self._afterWrite(made, [s['op'] for s in plan if not s['new'] and s['at'] is None],
+                                 [s['op'] for s in plan if not s['new'] and s['at'] is not None])
         if failed:
             done = ', '.join(filter(None, [
                 f"created {', '.join(created)}" if created else '',
@@ -1415,12 +1725,22 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             if 'expr' in value:
                 par.expr = str(value['expr'])
                 par.mode = ParMode.EXPRESSION
-                return par
-            if 'bind' in value:
+            elif 'bind' in value:
                 par.bindExpr = str(value['bind'])
                 par.mode = ParMode.BIND
-                return par
-            raise ApiError(400, f'{o.name}.{name}: an object value takes "expr" or "bind"')
+            elif value.get('reset'):
+                par.reset()
+            elif value.get('pulse'):
+                par.pulse()
+            elif value.get('unbind'):
+                # Keep the value it has now, as a constant
+                current = par.eval()
+                par.mode = ParMode.CONSTANT
+                par.val = current
+            else:
+                raise ApiError(400, f'{o.name}.{name}: an object value is {{"expr"}}, {{"bind"}}, '
+                                    '{"reset": true}, {"pulse": true} or {"unbind": true}')
+            return par
         if par.style == 'Menu' and isinstance(value, str) and value not in par.menuNames:
             low = value.lower()
             match = next((n for n, label in zip(par.menuNames, par.menuLabels)
@@ -1544,7 +1864,7 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         with core.undo_block(ui.undo, self._undoName('td_arrange'), self._undoOn(body)):
             size = self._arrange(net, hosts, avoid_others=bool(names))
         reply = {'path': net.path, 'arranged': len(hosts), 'size': size}
-        check = self._afterWrite([], hosts)
+        check = self._afterWrite([], moved=hosts)
         if check:
             reply['check'] = check
         return self._jsonResponse(response, 200, reply)

@@ -6,6 +6,7 @@
   "fps": 60,
   "bundleBytes": 1780067,
   "toolsListBytes": 10003,
+  "modelBytes": 7909,
   "startupMs": 86.4,
   "tools": {
     "td_health": {

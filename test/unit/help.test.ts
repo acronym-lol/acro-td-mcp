@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { buildVariants, createHelp, matchPage, parseWikiPage, stripBoilerplate } from "../../src/help.ts";
+import { buildVariants, createHelp, matchPage, parseWikiPage, pickSection, sections, shapePage, stripBoilerplate } from "../../src/help.ts";
 import { noNetwork } from "./helpers/harness.ts";
 
 // A hand-written page in the shape of TouchDesigner's offline MediaWiki help:
@@ -124,5 +124,37 @@ describe("lookup", () => {
   test("says so when nothing is found anywhere", async () => {
     const help = createHelp({ dir: null, fetch: noNetwork });
     assert.match(await help.lookup("Nothing Here"), /No pages found matching "Nothing Here"/);
+  });
+});
+
+describe("shaping a page", () => {
+  const page = [
+    "# Noise TOP", "", "Intro.",
+    "## Summary", "Makes noise.",
+    "## Parameters - Noise Page", "Type.", "### Seed", "Seed text.",
+    "## Parameters - Common Page", "Resolution.",
+    "## Info CHOP Channels", "Channels.",
+  ].join("\n");
+
+  test("lists the sections", () => {
+    assert.deepEqual(sections(page), ["Summary", "Parameters - Noise Page", "Seed", "Parameters - Common Page", "Info CHOP Channels"]);
+  });
+
+  test("picks a section by name or part of it, down to the next heading at its level", () => {
+    assert.equal(pickSection(page, "summary"), "## Summary\nMakes noise.");
+    assert.equal(pickSection(page, "Noise Page"), "## Parameters - Noise Page\nType.\n### Seed\nSeed text.");
+    assert.equal(pickSection(page, "nothing"), null);
+  });
+
+  test("a missing section lists the ones there are", () => {
+    assert.match(shapePage(page, "Python"), /No section "Python" on this page\. Sections: Summary, Parameters - Noise Page/);
+  });
+
+  test("a long page is cut, with its sections listed", () => {
+    const long = page + "\n" + "x".repeat(500);
+    const out = shapePage(long, undefined, 100);
+    assert.ok(out.length < 400);
+    assert.match(out, /\[Cut at 100 characters\. Ask for one section with section\. Sections: Summary/);
+    assert.equal(shapePage(page, undefined, 10_000), page);
   });
 });

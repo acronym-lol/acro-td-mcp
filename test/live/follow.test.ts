@@ -108,7 +108,7 @@ describe("live: follow", { skip }, () => {
   test("td_set_par shows the operator it changed", async () => {
     await td.exec(`o = op('${NET}').create(constantTOP, 'far2')\no.nodeX, o.nodeY = -7000, -3000`);
     await park(td);
-    const reply = await mcp.call("td_set_par", { path: `${NET}/far2`, name: "colorr", value: 0.5 });
+    const reply = await mcp.call("td_set_par", { path: `${NET}/far2`, pars: { colorr: 0.5 } });
     assert.equal(reply.isError, false, reply.text);
     await td.waitFrames(SETTLE);
     assert.deepEqual(await view(td, `${NET}/far2`), { owner: NET, inView: true, current: true, zoomOk: true });

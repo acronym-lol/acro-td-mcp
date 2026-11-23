@@ -26,6 +26,22 @@ the same guarded connection. Official builds only:
 **For Phase 1:** wrap every write route in `startBlock('AcroMCP: <tool>')` / `endBlock()` in a `try/finally`. Reads
 can share the wrapper since empty blocks vanish. Anything a route defers with `run()` opens its own block.
 
+- **A DAT's text isn't recorded, even inside a block** (checked 2026-11-23): setting `text` on a Table DAT or a Text
+  DAT left the undo stack as it was, while a parameter change in the same kind of block added a step. td_dat
+  therefore adds `ui.undo.addCallback(fn, info)` inside its block: the step is named after the block, and
+  `fn(isUndo, info)` puts the old text back on undo and the new text on redo. `params.test.ts` checks both.
+- **A Table DAT's `text` joins its rows with `\r\n`.**
+
+## DATs synced to a file
+
+Checked 2026-11-23 with a Text DAT whose `file` had LF line endings and `syncfile` was on.
+
+- **Setting `text` writes the file at once, within the same request, with CRLF line endings.** That's the
+  line-ending churn the baseline T08 agent ran into.
+- **Writing the file back with LF straight away sticks:** TouchDesigner reloads it (the text is the same apart from
+  line endings) and doesn't rewrite it. So td_dat notes a synced file's line endings before an edit and writes it
+  back with those endings afterwards, in the same request.
+
 ## Errors
 
 | Situation | `errors()` | `warnings()` | `scriptErrors()` |

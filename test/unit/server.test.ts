@@ -12,8 +12,12 @@ const ROUTE_CASES: Array<{ tool: string; args: Record<string, unknown>; route: s
   { tool: "td_execute", args: { code: "1+1", from_op: "/project1" }, route: "POST /api/exec", sent: { code: "1+1", from_op: "/project1" } },
   { tool: "td_op", args: { path: "/project1/noise1", all: true }, route: "GET /api/op", sent: { path: "/project1/noise1", all: "true" } },
   { tool: "td_children", args: { path: "/project1", depth: 2, tags: "a,b", type: "TOP", name: "n*", wires: true }, route: "GET /api/children", sent: { path: "/project1", depth: "2", tags: "a,b", type: "TOP", name: "n*", wires: "true" } },
-  { tool: "td_get_par", args: { path: "/n", name: "tx" }, route: "GET /api/par", sent: { path: "/n", name: "tx" } },
-  { tool: "td_set_par", args: { path: "/n", name: "tx", value: 2 }, route: "POST /api/par", sent: { path: "/n", name: "tx", value: 2 } },
+  { tool: "td_op", args: { path: "/n", pars: "resolution*" }, route: "GET /api/op", sent: { path: "/n", pars: "resolution*" } },
+  { tool: "td_op", args: { type: "blurTOP", pars: "size" }, route: "GET /api/op", sent: { type: "blurTOP", pars: "size" } },
+  { tool: "td_set_par", args: { path: "/n", pars: { tx: 2, ty: { expr: "1" } } }, route: "POST /api/par", sent: { path: "/n", pars: { tx: 2, ty: { expr: "1" } } } },
+  { tool: "td_dat", args: { path: "/d", find: "a", replace: "b" }, route: "POST /api/dat", sent: { path: "/d", find: "a", replace: "b" } },
+  { tool: "td_perf", args: { path: "/p", top: 5 }, route: "GET /api/perf", sent: { path: "/p", top: "5" } },
+  { tool: "td_help", args: { query: "Par", live: true }, route: "GET /api/members", sent: { name: "Par" } },
   { tool: "td_view", args: { path: "/out1", size: "small", delay_frames: 3, pulse: ["/sim.reset"] }, route: "POST /api/view", sent: { path: "/out1", size: "small", delay_frames: 3, pulse: ["/sim.reset"] } },
   { tool: "td_values", args: { path: "/out1", grid: 2, compare_to: "/in1" }, route: "GET /api/values", sent: { path: "/out1", grid: "2", compare_to: "/in1" } },
   { tool: "td_panel_click", args: { path: "/p", u: 0.5, v: 0.25, clicks: 2, button: "right" }, route: "POST /api/panel/click", sent: { path: "/p", u: 0.5, v: 0.25, clickCount: 2, left: false, middle: false, right: true } },
@@ -105,8 +109,8 @@ describe("errors from TouchDesigner", () => {
   });
 
   test("a 404 from TouchDesigner is a failed call that keeps its hint", async () => {
-    h.td.route("GET /api/par", () => ({ status: 404, body: { error: "Operator not found: /missing. / has mising." } }));
-    const reply = await h.call("td_get_par", { path: "/missing", name: "tx" });
+    h.td.route("GET /api/op", () => ({ status: 404, body: { error: "Operator not found: /missing. / has mising." } }));
+    const reply = await h.call("td_op", { path: "/missing" });
     assert.equal(reply.isError, true);
     assert.match(reply.text, /\/ has mising/);
   });

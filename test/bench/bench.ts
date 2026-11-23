@@ -15,6 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { CHECKOUT_ROOT, liveGuard, MODULE_DIR } from "../live/lib/guard.ts";
+import { modelBytes } from "../unit/helpers/model-bytes.ts";
 import { removeSandbox, resetSandbox, spawnServer, type McpSession } from "../live/lib/sandbox.ts";
 import type { TD } from "../live/lib/td.ts";
 
@@ -33,7 +34,7 @@ const pct = (xs: number[], p: number) => { const s = [...xs].sort((a, b) => a - 
 const round = (x: number, d = 3) => Math.round(x * 10 ** d) / 10 ** d;
 
 // Tools that only read; their latency is gated. td_set_par is timed but not gated.
-const READS = new Set(["td_health", "td_op", "td_children", "td_get_par", "td_errors", "td_layout",
+const READS = new Set(["td_health", "td_op", "td_children", "td_errors", "td_layout",
   "td_view", "td_values", "td_guide"]);
 
 function cases(s: string): [string, Record<string, unknown>][] {
@@ -42,8 +43,7 @@ function cases(s: string): [string, Record<string, unknown>][] {
     ["td_execute", { code: "1 + 1" }],
     ["td_op", { path: `${s}/noise1` }],
     ["td_children", { path: s }],
-    ["td_get_par", { path: `${s}/noise1`, name: "period" }],
-    ["td_set_par", { path: `${s}/noise1`, name: "period", value: 2 }],
+    ["td_set_par", { path: `${s}/noise1`, pars: { period: 2 } }],
     ["td_errors", { path: s }],
     ["td_layout", { path: s }],
     ["td_view", { path: `${s}/out1`, size: "small" }],
@@ -55,17 +55,20 @@ function cases(s: string): [string, Record<string, unknown>][] {
 async function sizes(port: number) {
   const startup: number[] = [];
   let toolsListBytes = 0;
+  let modelToolBytes = 0;
   for (let i = 0; i < 5; i++) {
     const t0 = performance.now();
     const s = await spawnServer(port);
     const { tools } = await s.client.listTools();
     startup.push(performance.now() - t0);
     toolsListBytes = Buffer.byteLength(JSON.stringify({ instructions: s.client.getInstructions(), tools }));
+    modelToolBytes = modelBytes(s.client.getInstructions() ?? "", tools);
     await s.close();
   }
   return {
     bundleBytes: statSync(resolve(MODULE_DIR, "dist", "index.js")).size,
     toolsListBytes,
+    modelBytes: modelToolBytes,
     startupMs: round(median(startup), 1),
   };
 }
@@ -146,7 +149,9 @@ async function idleCooks(td: TD) {
 
 function gate(cur: any, base: any): boolean {
   const rows: [string, boolean, string][] = [];
-  rows.push(["tools/list bytes", cur.toolsListBytes <= base.toolsListBytes, `${cur.toolsListBytes} vs ${base.toolsListBytes}`]);
+  // Gated on what the model reads; the raw tools/list (titles, annotations, SDK fields) is shown, not gated
+  rows.push(["tool bytes the model reads", cur.modelBytes <= base.modelBytes, `${cur.modelBytes} vs ${base.modelBytes}`]);
+  console.log(`info  raw tools/list bytes: ${cur.toolsListBytes} vs ${base.toolsListBytes}`);
   for (const [name, t] of Object.entries<any>(cur.tools)) {
     const b = base.tools[name];
     if (!b) continue;

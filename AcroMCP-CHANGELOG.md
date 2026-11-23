@@ -3,6 +3,24 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- **`td_set_par` takes a map** (`pars`), set in one undo step.
+  - A value is a constant (a menu takes an item's name or label), `{expr}`, `{bind}`, `{reset: true}`, `{pulse: true}` or `{unbind: true}`.
+  - A sequence's name takes a list of blocks, e.g. `vec: [{name: "uTime", valuex: {expr: "absTime.seconds"}}]`, and sets the block count.
+  - A wrong name gets the closest real ones, and a bad menu item the closest items.
+  - If some fail, the call fails and says which were set.
+- **`td_get_par` is now part of `td_op`:**
+  - `pars` (a name pattern such as `resolution*` or `tx ty`) gives the matching parameters in full: value, default, label, style, page, menu items with their labels, limits, and any expression, bind or export.
+  - `type` instead of a path gives an operator type's parameters before one exists. It reads them from a probe operator that's made once in a component that doesn't cook, and removed two frames later.
+- **New `td_dat` reads and edits DATs:**
+  - It reads text by lines or a table by rows.
+  - It replaces everything or a range of lines, or finds and replaces every match. Finding nothing is a failed call.
+  - A DAT synced to a file keeps the file's line endings; TouchDesigner otherwise rewrites the file with CRLF.
+  - Each edit is one undo step. TouchDesigner doesn't record DAT text by itself, so the step carries its own undo.
+- **New `td_perf`:** the frame rate and frame time, how many operators under a path cooked lately, and the slowest of them, with CPU and GPU time.
+- **`td_help` is easier on context:**
+  - `section` returns one part of a page, such as Parameters.
+  - Long pages are cut at 12,000 characters with a list of their sections.
+  - `live` lists a class's Python members, with the first line of each one's documentation, from the running TouchDesigner.
 - **New `td_build` makes a group of operators in one call and one undo step:** create, set parameters (values, expressions or binds, with menus by item name or label), and wire.
   - Everything is checked before anything changes: names, types (with the closest names for a typo), and inputs. Wires stay within one network.
   - An operator that already exists with the same name and type is updated rather than duplicated, so running a build again is safe.

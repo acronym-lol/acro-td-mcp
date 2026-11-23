@@ -43,7 +43,7 @@ describe("live: basics", { skip }, () => {
     test("td_set_par is one undo step, and undo and redo work", async () => {
       await td.exec(`op('${SANDBOX}/noise1').par.period = 1`);
       const before = await depth();
-      const reply = await mcp.call("td_set_par", { path: `${SANDBOX}/noise1`, name: "period", value: 4 });
+      const reply = await mcp.call("td_set_par", { path: `${SANDBOX}/noise1`, pars: { period: 4 } });
       assert.equal(reply.isError, false, reply.text);
       assert.equal(await depth(), before + 1);
       assert.equal(await newest(), "AcroMCP: td_set_par");
@@ -75,7 +75,7 @@ describe("live: basics", { skip }, () => {
         ["td_op", { path: `${SANDBOX}/noise1` }],
         ["td_execute", { code: `op('${SANDBOX}/noise1').par.period.eval()` }],
         ["td_errors", { path: SANDBOX }],
-        ["td_get_par", { path: `${SANDBOX}/noise1`, name: "period" }],
+        ["td_op", { path: `${SANDBOX}/noise1`, pars: "period" }],
       ] as const) {
         const reply = await mcp.call(tool, args);
         assert.equal(reply.isError, false, `${tool}: ${reply.text}`);
@@ -102,7 +102,7 @@ describe("live: basics", { skip }, () => {
     });
 
     test("a wrong parameter name is a failed call with the closest names", async () => {
-      const reply = await mcp.call("td_set_par", { path: `${SANDBOX}/noise1`, name: "resolution", value: 64 });
+      const reply = await mcp.call("td_set_par", { path: `${SANDBOX}/noise1`, pars: { resolution: 64 } });
       assert.equal(reply.isError, true);
       assert.match(reply.text, /no parameter "resolution"\. Closest: .*resolutionw/);
     });

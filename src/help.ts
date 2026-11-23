@@ -311,7 +311,48 @@ export interface Help {
   isAvailable(): boolean;
   findPage(query: string): { file: string } | { suggestions: string[] };
   readPage(filename: string): string;
-  lookup(query: string): Promise<string>;
+  /** A docs page, or with `section` just that part of it; cut to `maxChars` with a list of its sections. */
+  lookup(query: string, options?: { section?: string; maxChars?: number }): Promise<string>;
+}
+
+/** How long a help reply can be before it's cut (a page like GLSL TOP runs past 40,000 characters). */
+export const HELP_MAX_CHARS = 12_000;
+
+/** The `## ` headings of a page, in order. */
+export function sections(page: string): string[] {
+  return page.split("\n").filter((l) => /^#{2,4} /.test(l)).map((l) => l.replace(/^#+ /, "").trim());
+}
+
+/**
+ * One section of a page: from the heading that matches (exactly, else containing the name,
+ * ignoring case) to the next heading at the same level or above. Null if none matches.
+ */
+export function pickSection(page: string, name: string): string | null {
+  const lines = page.split("\n");
+  const want = name.trim().toLowerCase();
+  const heads = lines.map((l, i) => ({ i, m: /^(#{2,4}) (.*)$/.exec(l) })).filter((h) => h.m);
+  const hit = heads.find((h) => h.m![2].trim().toLowerCase() === want) ??
+    heads.find((h) => h.m![2].toLowerCase().includes(want));
+  if (!hit) return null;
+  const level = hit.m![1].length;
+  const end = heads.find((h) => h.i > hit.i && h.m![1].length <= level)?.i ?? lines.length;
+  return lines.slice(hit.i, end).join("\n").trim();
+}
+
+/** A page made to fit: one section if asked for, and cut with a list of sections when it's long. */
+export function shapePage(page: string, section?: string, maxChars = HELP_MAX_CHARS): string {
+  let out = page;
+  if (section) {
+    const picked = pickSection(page, section);
+    if (!picked) {
+      return `No section "${section}" on this page. Sections: ${sections(page).join(", ") || "(none)"}`;
+    }
+    out = picked;
+  }
+  if (out.length <= maxChars) return out;
+  const list = sections(out).slice(0, 40).join(", ");
+  return out.slice(0, maxChars).trimEnd() +
+    `\n\n[Cut at ${maxChars.toLocaleString("en-US")} characters. Ask for one section with section. Sections: ${list}]`;
 }
 
 export function createHelp(options: HelpOptions = {}): Help {
@@ -397,7 +438,13 @@ export function createHelp(options: HelpOptions = {}): Help {
     }
   }
 
-  async function lookup(query: string): Promise<string> {
+  async function lookup(query: string, options: { section?: string; maxChars?: number } = {}): Promise<string> {
+    const page = await lookupPage(query);
+    // Only a page found is shaped; "not found" messages pass through
+    return page.startsWith("# ") ? shapePage(page, options.section, options.maxChars) : page;
+  }
+
+  async function lookupPage(query: string): Promise<string> {
     await locateFromTD();
     // Try offline help first
     if (isAvailable()) {

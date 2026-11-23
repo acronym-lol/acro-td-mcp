@@ -65,22 +65,26 @@
     {
       "name": "td_op",
       "title": "Inspect Operator",
-      "description": "An operator's wires, flags, size, problems, custom parameters, and parameters changed from default.",
+      "description": "An operator's wires, flags, size, problems, and parameters changed from default. pars: details (default, label, menu items) of matching parameters. type instead of path: a type's parameters.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "path": {
-            "type": "string",
-            "description": "Operator path"
+            "type": "string"
+          },
+          "pars": {
+            "description": "Name pattern, e.g. resolution* or tx ty",
+            "type": "string"
+          },
+          "type": {
+            "description": "e.g. noiseTOP",
+            "type": "string"
           },
           "all": {
-            "description": "List every parameter, not just changed ones",
+            "description": "Every parameter",
             "type": "boolean"
           }
         },
-        "required": [
-          "path"
-        ],
         "$schema": "http://json-schema.org/draft-07/schema#"
       },
       "annotations": {
@@ -130,62 +134,26 @@
       }
     },
     {
-      "name": "td_get_par",
-      "title": "Get Parameter",
-      "description": "One parameter's value, default, style, label and page.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "path": {
-            "type": "string",
-            "description": "Operator path"
-          },
-          "name": {
-            "type": "string",
-            "description": "Parameter name"
-          }
-        },
-        "required": [
-          "path",
-          "name"
-        ],
-        "$schema": "http://json-schema.org/draft-07/schema#"
-      },
-      "annotations": {
-        "readOnlyHint": true
-      },
-      "execution": {
-        "taskSupport": "forbidden"
-      }
-    },
-    {
       "name": "td_set_par",
-      "title": "Set Parameter",
-      "description": "Set one parameter to a constant value. A menu takes the item name.",
+      "title": "Set Parameters",
+      "description": "Set parameters: a value (menus take an item's name or label), or {expr}, {bind}, {reset:true}, {pulse:true}, {unbind:true}. A sequence name takes a list of blocks, e.g. vec: [{name, valuex}].",
       "inputSchema": {
         "type": "object",
         "properties": {
           "path": {
-            "type": "string",
-            "description": "Operator path"
+            "type": "string"
           },
-          "name": {
-            "type": "string",
-            "description": "Parameter name"
-          },
-          "value": {
-            "description": "New value",
-            "type": [
-              "string",
-              "number",
-              "boolean"
-            ]
+          "pars": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
           }
         },
         "required": [
           "path",
-          "name",
-          "value"
+          "pars"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
       },
@@ -193,6 +161,46 @@
         "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": true
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "td_dat",
+      "title": "Read or Edit DAT",
+      "description": "Read a DAT's text or table rows, or edit it: text replaces all (or range), find/replace replaces every match. A file-synced DAT keeps its file's line endings.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "range": {
+            "description": "[first, last] lines or rows, from 1",
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "text": {
+            "type": "string"
+          },
+          "find": {
+            "type": "string"
+          },
+          "replace": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
       },
       "execution": {
         "taskSupport": "forbidden"
@@ -527,13 +535,19 @@
     {
       "name": "td_help",
       "title": "TD Help Lookup",
-      "description": "Official docs for an operator ('Noise CHOP'), Python class ('NoiseCHOP Class') or topic.",
+      "description": "Official docs for an operator ('Noise CHOP'), Python class ('Par Class') or topic. live: the class's Python members from the running TD.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "query": {
-            "type": "string",
-            "description": "Operator, class or topic name"
+            "type": "string"
+          },
+          "section": {
+            "description": "e.g. Parameters",
+            "type": "string"
+          },
+          "live": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -544,6 +558,31 @@
       "annotations": {
         "readOnlyHint": true,
         "openWorldHint": true
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "td_perf",
+      "title": "Performance",
+      "description": "Frame rate and time, and the operators under a path that cook, slowest first.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "description": "Default '/'",
+            "type": "string"
+          },
+          "top": {
+            "description": "How many; default 10",
+            "type": "number"
+          }
+        },
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "annotations": {
+        "readOnlyHint": true
       },
       "execution": {
         "taskSupport": "forbidden"

@@ -135,15 +135,12 @@ export interface ExecResult {
   stderr?: string;
 }
 
+/** An operator's summary, its matching parameters in detail, or an operator type's parameters. */
 export interface OpInfo {
-  path: string;
+  path?: string;
   type: string;
-  family: string;
-  inputs?: string[];
-  outputs?: string[];
-  flags?: string[];
-  node: [number, number, number, number];
-  pars: Record<string, unknown>;
+  family?: string;
+  pars?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
@@ -159,19 +156,20 @@ export interface ChildrenResult {
   children: ChildInfo[];
 }
 
-export interface ParResult {
-  name: string;
-  value: unknown;
-  default: unknown;
-  type: string;
-  label: string;
-  page: string;
+export interface SetParsResult {
+  path: string;
+  /** Each parameter set, as it is now: a value, or what drives it; a sequence's block count. */
+  set: Record<string, unknown>;
+  check?: unknown;
 }
 
-export interface SetParResult {
-  ok: boolean;
-  name: string;
-  value: unknown;
+export interface DatEdit {
+  /** [first, last], from 1: lines of a text DAT, rows of a table. */
+  range?: number[];
+  /** New text for the whole DAT, or for `range`. A table takes tab-separated rows. */
+  text?: string;
+  find?: string;
+  replace?: string;
 }
 
 export interface ViewOptions {
@@ -461,9 +459,16 @@ export class AcroMCPClient {
     }) as Promise<ExecResult>;
   }
 
-  async getOp(path: string, all?: boolean): Promise<OpInfo> {
-    const params = new URLSearchParams({ path });
-    if (all) params.set("all", "true");
+  /**
+   * An operator's summary; with `pars` (a name pattern), full details of those parameters.
+   * With `type` and no path, the parameters of an operator type.
+   */
+  async getOp(path?: string, options: { all?: boolean; pars?: string; type?: string } = {}): Promise<OpInfo> {
+    const params = new URLSearchParams();
+    if (path) params.set("path", path);
+    if (options.type) params.set("type", options.type);
+    if (options.pars) params.set("pars", options.pars);
+    if (options.all) params.set("all", "true");
     return this.request(`/api/op?${params}`) as Promise<OpInfo>;
   }
 
@@ -501,19 +506,36 @@ export class AcroMCPClient {
     }) as Promise<Record<string, unknown>>;
   }
 
-  async getPar(path: string, name: string): Promise<ParResult> {
-    const params = new URLSearchParams({ path, name });
-    return this.request(`/api/par?${params}`) as Promise<ParResult>;
+  /** Set parameters from a map: values, or {expr}, {bind}, {reset}, {pulse}, {unbind}; a sequence takes blocks. */
+  async setPars(path: string, pars: Record<string, unknown>): Promise<SetParsResult> {
+    return this.post("/api/par", { path, pars }) as Promise<SetParsResult>;
   }
 
-  async setPar(
-    path: string, name: string, value: unknown
-  ): Promise<SetParResult> {
-    return this.request("/api/par", {
+  /** Read a DAT, or edit it: replace all, replace a range of lines or rows, or find and replace. */
+  async dat(path: string, edit: DatEdit = {}): Promise<Record<string, unknown>> {
+    return this.post("/api/dat", { path, ...edit }) as Promise<Record<string, unknown>>;
+  }
+
+  /** The frame's cost, and the operators under a path that cooked lately, slowest first. */
+  async perf(path?: string, top?: number): Promise<Record<string, unknown>> {
+    const params = new URLSearchParams();
+    if (path) params.set("path", path);
+    if (top !== undefined) params.set("top", String(top));
+    return this.request(`/api/perf?${params}`) as Promise<Record<string, unknown>>;
+  }
+
+  /** The Python members of a TouchDesigner class or operator type, from the running TD. */
+  async members(name: string): Promise<{ class: string; members: Array<{ name: string; kind: string; doc: string }> }> {
+    const params = new URLSearchParams({ name });
+    return this.request(`/api/members?${params}`) as Promise<{ class: string; members: Array<{ name: string; kind: string; doc: string }> }>;
+  }
+
+  private post(path: string, body: unknown): Promise<unknown> {
+    return this.request(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path, name, value }),
-    }) as Promise<SetParResult>;
+      body: JSON.stringify(body),
+    });
   }
 
   /**

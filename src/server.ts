@@ -109,14 +109,20 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
     {
       title: "Inspect Operator",
       description:
-        "An operator's wires, flags, size, problems, custom parameters, and parameters changed from default.",
+        "An operator's wires, flags, size, problems, and parameters changed from default. pars: details " +
+        "(default, label, menu items) of matching parameters. type instead of path: a type's parameters.",
       inputSchema: {
-        path: z.string().describe("Operator path"),
-        all: z.boolean().optional().describe("List every parameter, not just changed ones"),
+        path: z.string().optional(),
+        pars: z.string().optional().describe("Name pattern, e.g. resolution* or tx ty"),
+        type: z.string().optional().describe("e.g. noiseTOP"),
+        all: z.boolean().optional().describe("Every parameter"),
       },
       annotations: READS,
     },
-    async ({ path, all }) => ok(await client.getOp(path, all))
+    async ({ path, pars, type, all }) => {
+      if (!path && !type) return fail("td_op needs a path, or a type such as noiseTOP");
+      return ok(await client.getOp(path, { pars, type, all }));
+    }
   );
 
   server.registerTool(
@@ -139,32 +145,38 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
   );
 
   server.registerTool(
-    "td_get_par",
-    {
-      title: "Get Parameter",
-      description: "One parameter's value, default, style, label and page.",
-      inputSchema: {
-        path: z.string().describe("Operator path"),
-        name: z.string().describe("Parameter name"),
-      },
-      annotations: READS,
-    },
-    async ({ path, name }) => ok(await client.getPar(path, name))
-  );
-
-  server.registerTool(
     "td_set_par",
     {
-      title: "Set Parameter",
-      description: "Set one parameter to a constant value. A menu takes the item name.",
+      title: "Set Parameters",
+      description:
+        "Set parameters: a value (menus take an item's name or label), or {expr}, {bind}, {reset:true}, " +
+        "{pulse:true}, {unbind:true}. A sequence name takes a list of blocks, e.g. vec: [{name, valuex}].",
       inputSchema: {
-        path: z.string().describe("Operator path"),
-        name: z.string().describe("Parameter name"),
-        value: z.union([z.string(), z.number(), z.boolean()]).describe("New value"),
+        path: z.string(),
+        pars: z.record(z.string(), z.unknown()),
       },
       annotations: { ...WRITES, idempotentHint: true },
     },
-    async ({ path, name, value }) => ok(await client.setPar(path, name, value))
+    async ({ path, pars }) => ok(await client.setPars(path, pars))
+  );
+
+  server.registerTool(
+    "td_dat",
+    {
+      title: "Read or Edit DAT",
+      description:
+        "Read a DAT's text or table rows, or edit it: text replaces all (or range), find/replace replaces " +
+        "every match. A file-synced DAT keeps its file's line endings.",
+      inputSchema: {
+        path: z.string(),
+        range: z.array(z.number()).optional().describe("[first, last] lines or rows, from 1"),
+        text: z.string().optional(),
+        find: z.string().optional(),
+        replace: z.string().optional(),
+      },
+      annotations: WRITES,
+    },
+    async ({ path, ...edit }) => ok(await client.dat(path, edit))
   );
 
   server.registerTool(
@@ -328,11 +340,37 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
     {
       title: "TD Help Lookup",
       description:
-        "Official docs for an operator ('Noise CHOP'), Python class ('NoiseCHOP Class') or topic.",
-      inputSchema: { query: z.string().describe("Operator, class or topic name") },
+        "Official docs for an operator ('Noise CHOP'), Python class ('Par Class') or topic. live: the class's " +
+        "Python members from the running TD.",
+      inputSchema: {
+        query: z.string(),
+        section: z.string().optional().describe("e.g. Parameters"),
+        live: z.boolean().optional(),
+      },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    async ({ query }) => text(await help.lookup(query))
+    async ({ query, section, live }) => {
+      if (live) {
+        const { class: name, members } = await client.members(query);
+        return text(`# ${name} members (from the running TouchDesigner)\n` +
+          members.map((m) => `- ${m.name}${m.kind === "method" ? "()" : ""}${m.doc ? `: ${m.doc}` : ""}`).join("\n"));
+      }
+      return text(await help.lookup(query, { section }));
+    }
+  );
+
+  server.registerTool(
+    "td_perf",
+    {
+      title: "Performance",
+      description: "Frame rate and time, and the operators under a path that cook, slowest first.",
+      inputSchema: {
+        path: z.string().optional().describe("Default '/'"),
+        top: z.number().optional().describe("How many; default 10"),
+      },
+      annotations: READS,
+    },
+    async ({ path, top }) => ok(await client.perf(path, top))
   );
 
   return server;

@@ -34746,9 +34746,16 @@ var AcroMCPClient = class {
       body: JSON.stringify(body)
     });
   }
-  async getOp(path2, all) {
-    const params = new URLSearchParams({ path: path2 });
-    if (all) params.set("all", "true");
+  /**
+   * An operator's summary; with `pars` (a name pattern), full details of those parameters.
+   * With `type` and no path, the parameters of an operator type.
+   */
+  async getOp(path2, options = {}) {
+    const params = new URLSearchParams();
+    if (path2) params.set("path", path2);
+    if (options.type) params.set("type", options.type);
+    if (options.pars) params.set("pars", options.pars);
+    if (options.all) params.set("all", "true");
     return this.request(`/api/op?${params}`);
   }
   async getChildren(path2, depth, tags, filters = {}) {
@@ -34779,15 +34786,31 @@ var AcroMCPClient = class {
       body: JSON.stringify(ops?.length ? { path: path2, ops } : { path: path2 })
     });
   }
-  async getPar(path2, name) {
-    const params = new URLSearchParams({ path: path2, name });
-    return this.request(`/api/par?${params}`);
+  /** Set parameters from a map: values, or {expr}, {bind}, {reset}, {pulse}, {unbind}; a sequence takes blocks. */
+  async setPars(path2, pars) {
+    return this.post("/api/par", { path: path2, pars });
   }
-  async setPar(path2, name, value) {
-    return this.request("/api/par", {
+  /** Read a DAT, or edit it: replace all, replace a range of lines or rows, or find and replace. */
+  async dat(path2, edit = {}) {
+    return this.post("/api/dat", { path: path2, ...edit });
+  }
+  /** The frame's cost, and the operators under a path that cooked lately, slowest first. */
+  async perf(path2, top) {
+    const params = new URLSearchParams();
+    if (path2) params.set("path", path2);
+    if (top !== void 0) params.set("top", String(top));
+    return this.request(`/api/perf?${params}`);
+  }
+  /** The Python members of a TouchDesigner class or operator type, from the running TD. */
+  async members(name) {
+    const params = new URLSearchParams({ name });
+    return this.request(`/api/members?${params}`);
+  }
+  post(path2, body) {
+    return this.request(path2, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: path2, name, value })
+      body: JSON.stringify(body)
     });
   }
   /**
@@ -43088,6 +43111,35 @@ function stripBoilerplate(text2) {
   );
   return cleaned.trim();
 }
+var HELP_MAX_CHARS = 12e3;
+function sections(page) {
+  return page.split("\n").filter((l) => /^#{2,4} /.test(l)).map((l) => l.replace(/^#+ /, "").trim());
+}
+function pickSection(page, name) {
+  const lines = page.split("\n");
+  const want = name.trim().toLowerCase();
+  const heads = lines.map((l, i) => ({ i, m: /^(#{2,4}) (.*)$/.exec(l) })).filter((h) => h.m);
+  const hit = heads.find((h) => h.m[2].trim().toLowerCase() === want) ?? heads.find((h) => h.m[2].toLowerCase().includes(want));
+  if (!hit) return null;
+  const level = hit.m[1].length;
+  const end = heads.find((h) => h.i > hit.i && h.m[1].length <= level)?.i ?? lines.length;
+  return lines.slice(hit.i, end).join("\n").trim();
+}
+function shapePage(page, section, maxChars = HELP_MAX_CHARS) {
+  let out = page;
+  if (section) {
+    const picked = pickSection(page, section);
+    if (!picked) {
+      return `No section "${section}" on this page. Sections: ${sections(page).join(", ") || "(none)"}`;
+    }
+    out = picked;
+  }
+  if (out.length <= maxChars) return out;
+  const list = sections(out).slice(0, 40).join(", ");
+  return out.slice(0, maxChars).trimEnd() + `
+
+[Cut at ${maxChars.toLocaleString("en-US")} characters. Ask for one section with section. Sections: ${list}]`;
+}
 function createHelp(options = {}) {
   const fetchImpl = options.fetch ?? globalThis.fetch;
   let cachedDir = options.dir;
@@ -43157,7 +43209,11 @@ function createHelp(options = {}) {
       return null;
     }
   }
-  async function lookup(query) {
+  async function lookup(query, options2 = {}) {
+    const page = await lookupPage(query);
+    return page.startsWith("# ") ? shapePage(page, options2.section, options2.maxChars) : page;
+  }
+  async function lookupPage(query) {
     await locateFromTD();
     if (isAvailable()) {
       const result = findPage(query);
@@ -43272,14 +43328,19 @@ function createServer(client, options = {}) {
     "td_op",
     {
       title: "Inspect Operator",
-      description: "An operator's wires, flags, size, problems, custom parameters, and parameters changed from default.",
+      description: "An operator's wires, flags, size, problems, and parameters changed from default. pars: details (default, label, menu items) of matching parameters. type instead of path: a type's parameters.",
       inputSchema: {
-        path: external_exports.string().describe("Operator path"),
-        all: external_exports.boolean().optional().describe("List every parameter, not just changed ones")
+        path: external_exports.string().optional(),
+        pars: external_exports.string().optional().describe("Name pattern, e.g. resolution* or tx ty"),
+        type: external_exports.string().optional().describe("e.g. noiseTOP"),
+        all: external_exports.boolean().optional().describe("Every parameter")
       },
       annotations: READS
     },
-    async ({ path: path2, all }) => ok(await client.getOp(path2, all))
+    async ({ path: path2, pars, type, all }) => {
+      if (!path2 && !type) return fail("td_op needs a path, or a type such as noiseTOP");
+      return ok(await client.getOp(path2, { pars, type, all }));
+    }
   );
   server.registerTool(
     "td_children",
@@ -43299,31 +43360,33 @@ function createServer(client, options = {}) {
     async ({ path: path2, depth, tags, type, name, wires }) => ok(await client.getChildren(path2, depth, tags, { type, name, wires }))
   );
   server.registerTool(
-    "td_get_par",
-    {
-      title: "Get Parameter",
-      description: "One parameter's value, default, style, label and page.",
-      inputSchema: {
-        path: external_exports.string().describe("Operator path"),
-        name: external_exports.string().describe("Parameter name")
-      },
-      annotations: READS
-    },
-    async ({ path: path2, name }) => ok(await client.getPar(path2, name))
-  );
-  server.registerTool(
     "td_set_par",
     {
-      title: "Set Parameter",
-      description: "Set one parameter to a constant value. A menu takes the item name.",
+      title: "Set Parameters",
+      description: "Set parameters: a value (menus take an item's name or label), or {expr}, {bind}, {reset:true}, {pulse:true}, {unbind:true}. A sequence name takes a list of blocks, e.g. vec: [{name, valuex}].",
       inputSchema: {
-        path: external_exports.string().describe("Operator path"),
-        name: external_exports.string().describe("Parameter name"),
-        value: external_exports.union([external_exports.string(), external_exports.number(), external_exports.boolean()]).describe("New value")
+        path: external_exports.string(),
+        pars: external_exports.record(external_exports.string(), external_exports.unknown())
       },
       annotations: { ...WRITES, idempotentHint: true }
     },
-    async ({ path: path2, name, value }) => ok(await client.setPar(path2, name, value))
+    async ({ path: path2, pars }) => ok(await client.setPars(path2, pars))
+  );
+  server.registerTool(
+    "td_dat",
+    {
+      title: "Read or Edit DAT",
+      description: "Read a DAT's text or table rows, or edit it: text replaces all (or range), find/replace replaces every match. A file-synced DAT keeps its file's line endings.",
+      inputSchema: {
+        path: external_exports.string(),
+        range: external_exports.array(external_exports.number()).optional().describe("[first, last] lines or rows, from 1"),
+        text: external_exports.string().optional(),
+        find: external_exports.string().optional(),
+        replace: external_exports.string().optional()
+      },
+      annotations: WRITES
+    },
+    async ({ path: path2, ...edit }) => ok(await client.dat(path2, edit))
   );
   server.registerTool(
     "td_view",
@@ -43469,11 +43532,35 @@ function createServer(client, options = {}) {
     "td_help",
     {
       title: "TD Help Lookup",
-      description: "Official docs for an operator ('Noise CHOP'), Python class ('NoiseCHOP Class') or topic.",
-      inputSchema: { query: external_exports.string().describe("Operator, class or topic name") },
+      description: "Official docs for an operator ('Noise CHOP'), Python class ('Par Class') or topic. live: the class's Python members from the running TD.",
+      inputSchema: {
+        query: external_exports.string(),
+        section: external_exports.string().optional().describe("e.g. Parameters"),
+        live: external_exports.boolean().optional()
+      },
       annotations: { readOnlyHint: true, openWorldHint: true }
     },
-    async ({ query }) => text(await help.lookup(query))
+    async ({ query, section, live }) => {
+      if (live) {
+        const { class: name, members: members2 } = await client.members(query);
+        return text(`# ${name} members (from the running TouchDesigner)
+` + members2.map((m) => `- ${m.name}${m.kind === "method" ? "()" : ""}${m.doc ? `: ${m.doc}` : ""}`).join("\n"));
+      }
+      return text(await help.lookup(query, { section }));
+    }
+  );
+  server.registerTool(
+    "td_perf",
+    {
+      title: "Performance",
+      description: "Frame rate and time, and the operators under a path that cook, slowest first.",
+      inputSchema: {
+        path: external_exports.string().optional().describe("Default '/'"),
+        top: external_exports.number().optional().describe("How many; default 10")
+      },
+      annotations: READS
+    },
+    async ({ path: path2, top }) => ok(await client.perf(path2, top))
   );
   return server;
 }
