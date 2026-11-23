@@ -18,7 +18,7 @@ Geometry COMP  -->  Camera COMP  -->  Render TOP
 - **Light COMP** illuminates the scene: point lights, spotlights, directional lights.
 - **Render TOP** combines everything into a 2D image. It references which geometry, camera, and lights to use.
 
-A minimal scene requires at least one of each. The Render TOP pulls geometry, camera, and light references together and outputs a 2D texture.
+A minimal scene needs a Geometry COMP and a Camera COMP; without a light, lit materials render dark. The Render TOP pulls geometry, camera, and light references together and outputs a 2D texture.
 
 ---
 
@@ -41,9 +41,9 @@ cam.par.rz = 0       # rotate Z (roll)
 cam.par.lookat = '/project1/target_null'
 
 # Projection
-cam.par.projection = 'perspective'   # 'perspective' or 'orthographic'
+cam.par.projection = 'perspective'   # 'perspective' or 'ortho'
 cam.par.fov = 45                     # field of view in degrees (perspective mode)
-cam.par.orthowidth = 5               # orthographic width (orthographic mode)
+cam.par.orthowidth = 5               # orthographic width (ortho mode)
 
 # Clipping planes
 cam.par.near = 0.1
@@ -54,13 +54,15 @@ cam.par.far = 100
 
 | Parameter | Description | Default |
 |-----------|-------------|---------|
-| `tx`, `ty`, `tz` | Position in world space | 0, 0, 5 |
+| `tx`, `ty`, `tz` | Position in world space | 0, 0, 0 (move it back, e.g. `tz` 5, to see the origin) |
 | `rx`, `ry`, `rz` | Rotation (degrees) | 0, 0, 0 |
 | `lookat` | Path to target operator (overrides rotation) | (empty) |
-| `projection` | `'perspective'` or `'orthographic'` | `'perspective'` |
+| `projection` | `'perspective'`, `'ortho'`, `'persporthoblend'` or `'custommatrix'` | `'perspective'` |
 | `fov` | Field of view in degrees | 45 |
+| `orthowidth` | Width seen in ortho mode | 2 |
 | `near` | Near clipping plane | 0.1 |
-| `far` | Far clipping plane | 100 |
+| `far` | Far clipping plane | 1000 |
+| `bgcolorr/g/b/a` | Background, laid over the Render TOP's own background | 0, 0, 0, 0 |
 
 ---
 
@@ -86,14 +88,14 @@ light.par.cg = 1.0
 light.par.cb = 1.0
 
 # Cone (spot) light specific
-light.par.coneangle = 30         # cone angle in degrees
-light.par.conedelta = 5          # soft edge width
+light.par.coneangle = 30         # cone angle in degrees (default 10)
+light.par.conedelta = 5          # soft edge width (default 3)
 
 # Attenuation (enable distance-based falloff)
 light.par.attenuated = True      # enable attenuation
 light.par.attenuationstart = 1.0 # distance where falloff begins
 light.par.attenuationend = 10.0  # distance where light reaches zero
-light.par.attenuationexp = 2.0   # falloff curve exponent
+light.par.attenuationexp = 2.0   # Attenuation Rolloff (default 1)
 
 # Shadows
 light.par.shadowtype = 'soft2d'  # 'off', 'hard2d', 'soft2d', 'custom'
@@ -131,7 +133,7 @@ mat.par.basecolorr = 0.8
 mat.par.basecolorg = 0.2
 mat.par.basecolorb = 0.1
 
-# Surface properties
+# Surface properties: both default to 1
 mat.par.metallic = 0.0           # 0 = dielectric, 1 = metal
 mat.par.roughness = 0.5          # 0 = mirror, 1 = rough
 mat.par.emitr = 0.0              # emission color
@@ -143,6 +145,10 @@ mat.par.basecolormap = '/project1/texture1'
 mat.par.normalmap = '/project1/normal1'
 mat.par.roughnessmap = '/project1/roughness1'
 ```
+
+**`metallic` defaults to 1.** A metal mostly reflects its environment, so with no Environment Light COMP it looks
+dark: in a test with one point light it was well under half as bright as `metallic` 0. Set it to 0 for non-metals,
+or add an `environmentlightCOMP` with an environment map.
 
 ### Phong Material
 
@@ -208,18 +214,21 @@ render.par.resolutionw = 1920
 render.par.resolutionh = 1080
 
 # Anti-aliasing (menu values, not integers)
-render.par.antialias = 'aa8mid'  # 'aa1', 'aa2', 'aa4', 'aa8mid', 'aa8high', 'aa16low', etc.
+render.par.antialias = 'aa8'     # 'aa1' (off), 'aa2', 'aa4' (default), 'aa8', 'aa16', 'aa32'
 
-# Background color is set on the CAMERA, not Render TOP
-cam.par.bgcolorr = 0.0
-cam.par.bgcolorg = 0.0
-cam.par.bgcolorb = 0.0
-cam.par.bgcolora = 0.0           # 0 = transparent background
+# Background colour: the Render TOP has its own
+render.par.bgcolorr = 0.0
+render.par.bgcolorg = 0.0
+render.par.bgcolorb = 0.0
+render.par.bgcolora = 1.0        # 0 = transparent background (the default)
 ```
+
+The camera also has `bgcolorr/g/b/a`, and the camera's background is laid over the Render TOP's. Both default to
+transparent black. Set one of them; if you set both, an opaque camera background hides the Render TOP's.
 
 ### Pattern Matching
 
-The `geometry` and `light` parameters support wildcard patterns to include multiple operators:
+The `geometry` and `lights` parameters support wildcard patterns to include multiple operators:
 
 ```python
 # Render all geometry COMPs whose names start with "geo"
@@ -242,9 +251,8 @@ Wildcard matching is relative to the Render TOP's parent. If the Render TOP is i
 | `geometry` | Geometry COMP(s) to render (supports wildcards) |
 | `lights` | Light COMP(s) to use (supports wildcards) |
 | `resolutionw`, `resolutionh` | Output resolution |
-| `antialias` | Anti-alias mode: `'aa1'`, `'aa2'`, `'aa4'`, `'aa8mid'`, `'aa8high'`, `'aa16low'`, etc. |
-
-Note: Background color (`bgcolorr/g/b/a`) is set on the **Camera COMP**, not the Render TOP.
+| `antialias` | Anti-alias mode: `'aa1'`, `'aa2'`, `'aa4'` (default), `'aa8'`, `'aa16'`, `'aa32'` |
+| `bgcolorr/g/b/a` | Background colour, under the camera's own background colour |
 
 ---
 
@@ -252,16 +260,27 @@ Note: Background color (`bgcolorr/g/b/a`) is set on the **Camera COMP**, not the
 
 This is the most important section. The Geometry COMP in TouchDesigner works differently than you might expect. SOPs (surface operators) that define 3D shapes must be created **inside** the Geometry COMP, not connected to it externally.
 
+### The phantom torus
+
+**A new Geometry COMP already contains `torus1`, a Torus POP with its render and display flags on.** Flags aren't
+exclusive: turning them on for your own SOP leaves the torus's on too, so it renders along with your geometry. Turn
+its flags off, or destroy it on a later frame (never in the frame the COMP was made, which can crash TouchDesigner).
+`td_view` on the Render TOP shows it at once.
+
 ### Correct Pattern
 
 ```python
 # Create the Geometry COMP
 geo = base.create(geometryCOMP, 'geo1')
 
+# It comes with torus1 rendering: switch it off now, destroy it a couple of frames later
+geo.op('torus1').render = False
+geo.op('torus1').display = False
+run("op(args[0]).destroy() if op(args[0]) else None", geo.path + '/torus1', delayFrames=2, delayRef=op('/ui'))
+
 # Create SOPs INSIDE the Geometry COMP
 sphere = geo.create(sphereSOP, 'sphere1')
-sphere.par.rad = 0.5             # set radius on all axes
-sphere.par.radx = 0.5            # or set individually
+sphere.par.radx = 0.5            # radius per axis
 sphere.par.rady = 0.5
 sphere.par.radz = 0.5
 
@@ -304,9 +323,9 @@ geo = base.create(geometryCOMP, 'geo1')      # SOP is outside
 
 ### Render and Display Flags
 
-Every SOP has `render` and `display` boolean flags:
+Every SOP and POP has `render` and `display` boolean flags:
 
-- **`render = True`** -- this SOP's geometry is sent to the Render TOP. The Render TOP renders whatever SOP has the render flag inside each Geometry COMP.
+- **`render = True`** -- this SOP's geometry is sent to the Render TOP. The Render TOP renders every SOP or POP with the render flag inside each Geometry COMP: setting one doesn't clear the others.
 - **`display = True`** -- this SOP's geometry is shown in the viewport/editor.
 
 These flags are typically set on the final Null SOP in a chain:
@@ -344,78 +363,67 @@ null.display = True
 
 ## 7. Instancing
 
-Instancing efficiently duplicates geometry without copying the actual mesh data. Each instance can have unique position, rotation, scale, and color.
-
-### Enable Instancing
+Instancing draws the Geometry COMP's geometry many times without copying it. Each instance can have its own
+position, rotation, scale and colour. Point **`instanceop`** at any CHOP, DAT, SOP, POP or TOP: one instance per
+CHOP sample, table row, point or pixel. Then name what drives each transform.
 
 ```python
 geo.par.instancing = True
 ```
 
-### CHOP-Based Instancing
-
-Drive instances from a CHOP with channels named by convention:
+### From a CHOP
 
 ```python
-# Create a Pattern CHOP with instance transforms
-pattern = base.create(patternCHOP, 'instance_data')
-pattern.par.length = 100         # 100 instances
+tx = base.create(patternCHOP, 'instance_tx')
+tx.par.length = 100              # 100 samples = 100 instances
+tx.par.channelname = 'tx'
+tx.par.wavetype = 'ramp'
+tx.par.amp = 10
 
-# Point the Geometry COMP at the CHOP
 geo.par.instancing = True
-geo.par.instancechop = pattern.path
+geo.par.instanceop = tx
+geo.par.instancetx = 'tx'        # channel names
+```
 
-# Channel name mapping (these are the defaults)
+### From a DAT, SOP or POP
+
+```python
+geo.par.instanceop = table_dat       # first row holds column names: tx, ty, tz, ...
 geo.par.instancetx = 'tx'
-geo.par.instancety = 'ty'
-geo.par.instancetz = 'tz'
-geo.par.instancerx = 'rx'
-geo.par.instancery = 'ry'
-geo.par.instancerz = 'rz'
-geo.par.instancesx = 'sx'
-geo.par.instancesy = 'sy'
-geo.par.instancesz = 'sz'
+
+geo.par.instanceop = points_pop      # or a SOP: attribute(component)
+geo.par.instancetx = 'P(0)'
+geo.par.instancety = 'P(1)'
+geo.par.instancetz = 'P(2)'
 ```
 
-### DAT-Based Instancing
+### Instance attribute names
 
-Use a DAT (table) with columns for transforms:
+| Source | One instance per | What you type in `instancetx`, `instancerx`, `instancesx`, `instancer`... |
+|--------|------------------|------------------------------------------------------------------------|
+| CHOP | sample | A channel name, e.g. `tx` |
+| DAT | row after the first | A column name from the first row |
+| SOP | point | `attribute(component)`: `P(0)`, `N(1)`, `Cd(2)` |
+| POP | point | The same form with POP names: `P(0)`, `N(1)`, `Color(2)` (not `P:x`) |
 
-```python
-geo.par.instancing = True
-geo.par.instancedat = dat.path
+These are free text, and once `instanceop` is set each parameter's menu lists what that operator offers.
 
-# Column headers: tx, ty, tz, rx, ry, rz, sx, sy, sz, cr, cg, cb
-```
+### Per-attribute sources
 
-### SOP-Based Instancing
-
-Use point attributes from a SOP to drive instances:
-
-```python
-geo.par.instancing = True
-geo.par.instancesop = sop.path
-```
-
-### Instancing Attribute Names by Source Type
-
-| Source | Position | Rotation | Scale | Color |
-|--------|----------|----------|-------|-------|
-| CHOP | `tx`, `ty`, `tz` | `rx`, `ry`, `rz` | `sx`, `sy`, `sz` | `cr`, `cg`, `cb` |
-| SOP | `P(0)`, `P(1)`, `P(2)` | `N(0)`, `N(1)`, `N(2)` | `pscale` or `s(0)`, `s(1)`, `s(2)` | `Cd(0)`, `Cd(1)`, `Cd(2)` |
-| DAT | `tx`, `ty`, `tz` | `rx`, `ry`, `rz` | `sx`, `sy`, `sz` | `cr`, `cg`, `cb` |
+`instanceop` is the default for everything. To take one part from another operator, set its own OP parameter:
+`instancetop` (translate), `instancerop` (rotate), **`instancesop` (scale, not "SOP")**, `instancecolorop` (colour).
 
 ### Instance Color
 
-To use per-instance color, enable it and assign channels:
-
 ```python
-geo.par.instancecolorr = 'cr'
-geo.par.instancecolorg = 'cg'
-geo.par.instancecolorb = 'cb'
+geo.par.instancer = 'r'
+geo.par.instanceg = 'g'
+geo.par.instanceb = 'b'
+geo.par.instancea = 'a'
 ```
 
-The material must be configured to use the instance color (often via a Constant MAT or PBR with vertex color enabled).
+`instancecolormode` says how instance colour combines with the material's. A GLSL MAT has to apply it itself with
+`TDInstanceColor()`.
 
 ---
 
@@ -429,6 +437,8 @@ A full example that creates a lit, material-assigned sphere with camera and rend
 
 # --- Geometry ---
 geo = base.create(geometryCOMP, 'geo1')
+geo.op('torus1').render = False    # the default torus: see section 6
+geo.op('torus1').display = False
 geo.par.tx = 0
 geo.par.ty = 0.5
 geo.par.tz = 0
@@ -492,13 +502,13 @@ render.par.geometry = 'geo*'       # match all geometry by pattern
 render.par.lights = '*light*'      # match all lights by pattern (note: plural)
 render.par.resolutionw = 1920
 render.par.resolutionh = 1080
-render.par.antialias = 'aa8mid'    # menu value, not integer
+render.par.antialias = 'aa8'       # menu value, not integer
 
-# Background color is set on Camera COMP
-cam.par.bgcolorr = 0.05
-cam.par.bgcolorg = 0.05
-cam.par.bgcolorb = 0.08
-cam.par.bgcolora = 1.0
+# Background colour on the Render TOP
+render.par.bgcolorr = 0.05
+render.par.bgcolorg = 0.05
+render.par.bgcolorb = 0.08
+render.par.bgcolora = 1.0
 ```
 
 ### Multiple Geometries Example
@@ -506,6 +516,8 @@ cam.par.bgcolora = 1.0
 ```python
 # Create a ground plane
 ground = base.create(geometryCOMP, 'geo_ground')
+ground.op('torus1').render = False
+ground.op('torus1').display = False
 grid = ground.create(gridSOP, 'grid1')
 grid.par.sizex = 20
 grid.par.sizey = 20
@@ -530,6 +542,8 @@ for i in range(5):
     obj.par.tx = (i - 2) * 2.0
     obj.par.ty = 0.5
     obj.par.tz = 0
+    obj.op('torus1').render = False
+    obj.op('torus1').display = False
 
     box = obj.create(boxSOP, 'box1')
     box.par.sizex = 0.8
@@ -550,6 +564,8 @@ for i in range(5):
 
 ```python
 geo = base.create(geometryCOMP, 'geo_deformed')
+geo.op('torus1').render = False
+geo.op('torus1').display = False
 
 # Start with a sphere
 sphere = geo.create(sphereSOP, 'sphere1')

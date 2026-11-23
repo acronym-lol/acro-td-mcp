@@ -27,10 +27,31 @@ POPs are designed as a modern replacement for SOPs in performance-critical scena
 
 ### When to Use SOPs
 
-- Traditional modeling operations not yet in POPs (Boolean, Bridge, Extrude, etc.)
+- Modeling operations not yet in POPs (Boolean, Bridge, etc.)
 - Legacy project compatibility
 - Operations requiring CPU-side manipulation
 - Specific SOP-only features you need
+
+---
+
+## Traps
+
+- **Points render only as point primitives.** A POP of bare points (no primitives) draws nothing, with no warning,
+  even with a Point Sprite MAT. The Point Generator POP makes point primitives by default (`createpointprim`); the
+  Point Sprite MAT only sets their size and colour.
+- **Attribute names differ from SOPs:** colour is `Color` (not `Cd`), texture coordinates `Tex` (not `uv`), point
+  size `PointScale` (not `pscale`).
+- **A GLSL MAT that reads `Cd` or `N` makes POP geometry vanish,** silently: no compile error, only a Render TOP
+  warning about texture coordinates. Use `TDPointColor()` and `TDNormal()` (see `td_guide` topic `glsl`).
+- **A new Geometry COMP already holds `torus1`, a Torus POP with its render and display flags on.** Turn its flags off
+  or destroy it (on a later frame than the COMP was made), or it renders along with your geometry.
+- **Particle POP:** births stop at `maxparticles` (default 1000), so keep it at least birth rate x life. It needs an
+  input POP to emit from and `targetpop` set to the Null POP at the end of its loop.
+- **Force Radial POP:** its Global Force (`globforcex/y/z`) does nothing until `globforcemult` is above 0 (default 0);
+  the same goes for wind and `windspeedmult`.
+- **Math Mix POP:** its Combine block starts with Operation `none` (`comb0oper`), so it changes nothing until you
+  pick one and set its scopes.
+- **`TDPerlinNoise()` and `TDSimplexNoise()` work in GLSL POPs,** as in GLSL TOPs.
 
 ---
 
@@ -41,7 +62,7 @@ POPs (Point Operators) are the seventh operator family in TouchDesigner, added i
 **Key characteristics:**
 - **GPU-native**: All computation runs on the graphics card
 - **Attribute-based**: Points carry named data (position, color, velocity, custom)
-- **100 operators**: Complete toolkit for generation, simulation, and analysis
+- **About 100 operators**: generation, simulation and analysis
 - **No shaders required**: Complex operations without writing GLSL
 - **System requirements**: Minimum 4GB VRAM, 8GB recommended
 
@@ -78,7 +99,7 @@ Every point in POPs carries named attributes. The Attribute POP creates, modifie
 
 ### Feedback Loops
 
-Particle systems require feedback loops to persist state between frames. The Feedback POP enables this pattern:
+Particle systems keep their state between frames through a loop. The Particle POP closes it itself:
 
 ```
 Particle POP → [Force POPs] → [Noise/Transform] → Null POP
@@ -90,9 +111,10 @@ Particle POP → [Force POPs] → [Noise/Transform] → Null POP
 1. Create a Particle POP as the source
 2. Chain force and transform operations
 3. End with a Null POP
-4. Set Particle POP's "Target Feedback Loop POP" parameter to the Null POP
+4. Set the Particle POP's Target Feedback Loop POP (`targetpop`) to the Null POP
 
-The Feedback POP can only read particle attributes—it cannot add or remove particles. Only the Particle POP controls population.
+The Particle POP reads the Null POP's previous frame to continue the simulation. A Feedback POP does the same for
+any POP chain: it feeds a target POP's previous frame back in, so data can change a little each frame.
 
 ### GPU Processing
 
@@ -111,13 +133,20 @@ POPs leverage GPU parallelism through compute shaders. Each point is processed i
 The Particle POP creates and simulates GPU-accelerated particles.
 
 ```python
-# Create a basic particle system
-particle = parent.create(particlePOP, 'particle1')
+# base is the COMP you're building in, e.g. base = op('/project1')
+emitter = base.create(spherePOP, 'emitter')       # particles are born at its points
+particle = base.create(particlePOP, 'particle1')
+particle.inputConnectors[0].connect(emitter)
 particle.par.birthrate = 1000          # particles per second
-particle.par.lifeexpect = 3.0          # seconds
-particle.par.lifeexpectvar = 0.5       # variance fraction
-particle.par.targetfeedbackloop = op('null_output')
+particle.par.life = 3.0                # seconds
+particle.par.lifevariance = 0.5        # fraction of life
+particle.par.maxparticles = 5000       # at least birth rate x life, or births stop at the cap
+out = base.create(nullPOP, 'particles_out')
+out.inputConnectors[0].connect(particle)  # force POPs go in between
+particle.par.targetpop = out           # Target Feedback Loop POP: the end of the loop
 ```
+
+Like a Timer CHOP, the simulation runs from Initialize and Start (`initialize` and `start` pulses).
 
 ### Physics Integration
 
@@ -146,15 +175,17 @@ Apply forces using dedicated POPs or the `PartForce` attribute:
 
 **Force Radial POP:** Radial attraction/repulsion from a point
 ```python
-force = parent.create(forceradialPOP, 'force1')
-force.par.centerx = 0
-force.par.centery = 0
-force.par.centerz = 0
-force.par.magnitude = 10
-force.par.falloff = 2  # inverse square
+force = base.create(forceradialPOP, 'force1')
+force.par.posx = 0                 # centre of the force
+force.par.posy = 0
+force.par.posz = 0
+force.par.radialstrength = -1      # negative pulls in
+force.par.falloffradius = 2
+force.par.globforcemult = 1        # Global Force (gravity) is off until this is above 0
 ```
 
-**Field POP:** Vector field forces from a TOP texture
+**Field POP:** Adds a `Weight` attribute, 0 to 1 by whether each point is inside a 3D shape (sphere, box, plane...).
+Multiply a force by it to confine the force to a region.
 
 **Noise POP:** Apply noise to any attribute including PartForce
 
@@ -208,7 +239,7 @@ force.par.falloff = 2  # inverse square
 | `Particle POP` | Main particle emitter/simulator |
 | `Feedback POP` | Enable feedback loops |
 | `Force Radial POP` | Point-based attraction/repulsion |
-| `Field POP` | Vector field from texture |
+| `Field POP` | 0 to 1 `Weight` by distance to a shape |
 
 ### Analysis
 
@@ -245,43 +276,43 @@ force.par.falloff = 2  # inverse square
 Convert existing SOP geometry into POPs:
 
 ```python
-sop_to_pop = parent.create(soptoPOP, 'sop_import')
+sop_to_pop = base.create(soptoPOP, 'sop_import')
 sop_to_pop.par.sop = op('/project/geo/null_output')
 ```
 
 The SOP to POP transfers:
-- Point positions → `P` attribute
-- Point colors → `Color` attribute
-- Point normals → `N` attribute
-- Custom point attributes → matching POP attributes
+- `P` stays `P`, `N` stays `N`
+- `Cd` becomes `Color`, `uv` becomes `Tex`, `pscale` becomes `PointScale`, `width` becomes `LineWidth`
+- Other attributes keep their names
 
 ### TOP to POP
 
 Use texture data as point positions or attributes:
 
 ```python
-top_to_pop = parent.create(toptoPOP, 'texture_points')
-top_to_pop.par.top = op('/project/noise1')
+top_to_pop = base.create(toptoPOP, 'texture_points')
+top_to_pop.par.input0top = op('/project/noise1')   # the TOPs are a sequence
 ```
 
-RGB channels become XYZ positions. Use Lookup Texture POP for sampling TOPs into other attributes.
+One point per pixel. By default RGB becomes `P`; the First RGBA Contains menu reads it as a depth map, height map
+or custom attributes instead. Use a Lookup Texture POP to sample a TOP into attributes of existing points.
 
-### POP to SOP
+### POPs to other families
 
-POPs can be rendered directly via Render TOP with instancing, or converted back:
-- Use `sopToCHOP` + `channelSOP` pattern for CPU-side manipulation
-- Render directly with point sprites or geometry instancing
+`poptoSOP`, `poptoCHOP`, `poptoDAT` and `poptoTOP` copy POP data to the CPU or into a texture. Stay in POPs when
+you can: each conversion costs a GPU readback or upload.
 
-### POP to Render
+### Rendering POPs
+
+A POP renders like a SOP: put it inside a Geometry COMP with its render flag on. Or instance geometry on its points:
 
 ```python
-# Render POPs with instancing
-geo = parent.create(geometryCOMP, 'geo1')
+geo = base.create(geometryCOMP, 'geo1')
 geo.par.instancing = True
 geo.par.instanceop = op('null_pop_output')
-geo.par.instancetx = 'P:x'
-geo.par.instancety = 'P:y'
-geo.par.instancetz = 'P:z'
+geo.par.instancetx = 'P(0)'            # attribute(component), as for SOPs
+geo.par.instancety = 'P(1)'
+geo.par.instancetz = 'P(2)'
 ```
 
 ---
@@ -292,8 +323,7 @@ geo.par.instancetz = 'P:z'
 
 - Each attribute consumes VRAM per point
 - `float3` position for 1M points ≈ 12MB
-- Monitor with Info CHOP → `gpu_memory_used`
-- Minimum 4GB VRAM required, 8GB+ recommended
+- `td_values` gives point and primitive counts; `td_perf` gives GPU cook times
 
 ### Optimal Patterns
 
@@ -304,34 +334,35 @@ geo.par.instancetz = 'P:z'
 
 ### Debugging
 
-- Attach Info CHOP to check point counts and cook times
-- Use Analyze POP to verify attribute ranges
-- Enable viewer display to visualize point positions
+- `td_values` on a POP gives its point and primitive counts
+- Use an Analyze POP to check attribute ranges
+- `td_view` shows the POP's viewer
 
 ---
 
 ## Complete Operator List
 
-All 100 POP operators organized alphabetically by category:
+All 101 POP types in TouchDesigner 2025.32820, by the Python name `create()` takes:
 
-**A-B:** Accumulate, Alembic In, Analyze, Attribute, Attribute Combine, Attribute Convert, Blend, Box
+**A-C:** `accumulatePOP`, `alembicinPOP`, `alembicoutPOP`, `analyzePOP`, `attributePOP`, `attributecombinePOP`,
+`attributeconvertPOP`, `blendPOP`, `boxPOP`, `cachePOP`, `cacheblendPOP`, `cacheselectPOP`, `choptoPOP`, `circlePOP`,
+`connectivityPOP`, `convertPOP`, `copyPOP`, `cplusplusPOP`, `curvePOP`
 
-**C:** Cache, Cache Blend, Cache Select, CHOP to, Circle, Connectivity, Convert, Copy, CPlusPlus, Curve
+**D-F:** `dattoPOP`, `deletePOP`, `dimensionPOP`, `dmxfixturePOP`, `dmxoutPOP`, `engineoutPOP`, `extrudePOP`,
+`facetPOP`, `feedbackPOP`, `fieldPOP`, `fileinPOP`, `fileoutPOP`, `forceradialPOP`
 
-**D:** DAT to, Delete, Dimension, DMX Fixture, DMX Out
+**G-L:** `glslPOP`, `glsladvancedPOP`, `glslcopyPOP`, `glslselectPOP`, `gridPOP`, `groupPOP`, `histogramPOP`,
+`importselectPOP`, `inPOP`, `limitPOP`, `linePOP`, `linebreakPOP`, `linedividePOP`, `linemetricsPOP`,
+`lineresamplePOP`, `linesmoothPOP`, `lookupattributePOP`, `lookupchannelPOP`, `lookuptexturePOP`
 
-**E-F:** Extrude, Facet, Feedback, Field, File In, File Out, Force Radial
+**M-P:** `mathPOP`, `mathcombinePOP`, `mathmixPOP`, `mergePOP`, `neighborPOP`, `noisePOP`, `normalPOP`,
+`normalizePOP`, `nullPOP`, `oakselectPOP`, `outPOP`, `particlePOP`, `patternPOP`, `phaserPOP`, `planePOP`,
+`pointPOP`, `pointfileinPOP`, `pointgeneratorPOP`, `polygonizePOP`, `primitivePOP`, `projectionPOP`, `proximityPOP`
 
-**G:** GLSL, GLSL Advanced, GLSL Copy, GLSL Create, GLSL Select, Grid, Group
+**Q-S:** `quantizePOP`, `randomPOP`, `rayPOP`, `rectanglePOP`, `rerangePOP`, `revolvePOP`, `selectPOP`, `skinPOP`,
+`skindeformPOP`, `soptoPOP`, `sortPOP`, `spherePOP`, `sprinklePOP`, `subdividePOP`, `switchPOP`
 
-**H-L:** Histogram, Import Select, In, Line, Line Break, Line Divide, Line Metrics, Line Resample, Line Smooth, Line Thick, Limit, Lookup Attribute, Lookup Channel, Lookup Texture
+**T-Z:** `textPOP`, `texturemapPOP`, `topologyPOP`, `toptoPOP`, `torusPOP`, `tracePOP`, `trailPOP`, `transformPOP`,
+`triangulatePOP`, `trigPOP`, `tubePOP`, `twistPOP`, `zedPOP`
 
-**M-N:** Math, Math Combine, Math Mix, Merge, Neighbor, Noise, Normal, Normalize, Null
-
-**O-P:** OAK Select, Out, Particle, Pattern, Phaser, Plane, Point, Point File In, Point Generator, Polygonize, Primitive, Projection, Proximity
-
-**Q-R:** Quantize, Random, Ray, Rectangle, ReRange, Revolve
-
-**S:** Select, Skin, Skin Deform, SOP to, Sort, Sphere, Sprinkle, Subdivide, Switch
-
-**T-Z:** Texture Map, TOP to, Topology, Torus, Trail, Transform, Trig, Tube, Twist, ZED
+Newer builds add more; `td_op` with `type` tells you whether a name exists in the running build.

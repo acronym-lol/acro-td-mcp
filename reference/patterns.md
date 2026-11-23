@@ -1,90 +1,73 @@
 # TouchDesigner Patterns & Best Practices
 
-A reference for Claude when building and modifying TouchDesigner networks via MCP tools.
+Patterns and traps for building and changing TouchDesigner networks through the MCP tools.
 
 ---
 
-## 1. Node Layout Rules
+## 1. Layout
 
-TouchDesigner networks are visual — node positions matter for readability and maintenance.
+TouchDesigner networks are visual, and the user reads them. Keep them tidy:
 
-**Minimum spacing between operators:**
-
-| Axis | Family | Minimum Distance |
-|------|--------|-----------------|
-| X (horizontal) | All | 200 px |
-| Y (vertical) | TOPs, COMPs | 130 px |
-| Y (vertical) | CHOPs, SOPs, DATs, MATs | 160 px |
-
-**Layout discipline:**
-
-- **Always check existing positions before creating operators.** Use the `td_layout` MCP tool to inspect what is already in a network, or use `td_find_empty` to get coordinates for a clear spot.
-- **Wire direction** is left-to-right by convention. Inputs are on the left edge of a node, outputs on the right.
-- **Type conversion operators** (e.g., `choptoTOP`, `soptoDAT`) should be stacked vertically at the same X position, shifted on Y, to visually group the conversion step.
-- **Align related chains** on the same Y level so parallel processing paths are easy to follow.
-
-**Example — placing a new operator safely:**
+- **Signal flows left to right.** Inputs enter on a node's left edge, outputs leave on its right.
+- **`td_build` places what it makes:** just right of whatever feeds it, or in clear space, with docked DATs under
+  their host. **`td_arrange`** tidies a whole network, or just named operators, into columns with no overlaps.
+- **Operators made in Python land at 0,0.** If you create with `td_execute`, find a clear spot with `td_layout`
+  (`space: [width, height]`) and set `nodeX`/`nodeY`, or run `td_arrange` afterwards.
+- **Moving an operator by script leaves its docked DATs behind.** Move each one in `op.docked` by the same offset, or
+  let `td_arrange` do it.
+- Every write reports a check: overlaps, operators left at 0,0, docked DATs far from their host, new errors.
+- Keep parallel chains level with each other, and give each stage a named Null at its end.
 
 ```python
-# Use td_find_empty MCP tool to get a clear position, then:
+# Placing by hand: the position td_layout(space=[...]) returned
 new_op = base.create(noiseTOP, 'noise1')
-new_op.nodeCenterX = 400  # position returned by td_find_empty
-new_op.nodeCenterY = 0
+new_op.nodeX = 400
+new_op.nodeY = 0
 ```
 
 ---
 
 ## 2. Operator Creation Pattern
 
-The standard sequence when creating operators programmatically:
+Prefer `td_build`: one call creates, sets parameters (values, `{expr}`, `{bind}`), wires and places a group of
+operators, as one undo step. It checks everything before changing anything, and re-running it updates rather than
+duplicates. A typical loop:
+
+1. `td_op` with `type` (e.g. `noiseTOP`) and `pars` to learn real parameter names and menu items.
+2. `td_build` the operators.
+3. Read the reply's check, then look with `td_view` or measure with `td_values`.
+
+The same in Python, when you need it:
 
 ```python
-# 1. Reference the target component
 base = op('/some/component')
-
-# 2. Check layout first
-#    Use td_layout MCP tool to see existing nodes and positions
-#    Use td_find_empty MCP tool to get coordinates for a clear spot
-
-# 3. Create the operator
 new_op = base.create(noiseTOP, 'noise1')
-new_op.nodeCenterX = 400
-new_op.nodeCenterY = 0
-
-# 4. Configure parameters
 new_op.par.resolutionw = 1920
 new_op.par.resolutionh = 1080
-
-# 5. Connect to other operators
 source.outputConnectors[0].connect(new_op.inputConnectors[0])
 ```
 
-**Key points:**
-
-- Always set `nodeCenterX` and `nodeCenterY` after creation to avoid stacking nodes at (0, 0).
-- Connections use `outputConnectors[index]` and `inputConnectors[index]` — index is zero-based.
-- Operator type constants (e.g., `noiseTOP`, `nullCHOP`, `textDAT`) are globally available in TD's Python environment.
+- Connections use `outputConnectors[i]` and `inputConnectors[i]`, counted from 0.
+- Operator type names (`noiseTOP`, `nullCHOP`, `textDAT`) are globals in TD's Python.
+- **A Button or Slider COMP whose name doesn't end in a digit gets a `1` added** (`play` becomes `play1`). Use the
+  operator `create()` returns, or name it with a digit at the end.
 
 ---
 
 ## 3. Pattern Matching (Wildcards)
 
-TouchDesigner supports wildcards in many parameter fields and Python API calls:
-
 | Pattern | Meaning | Example |
 |---------|---------|---------|
-| `*` | Matches any sequence of characters | `geo*` matches `geo1`, `geo_sphere`, `geometry` |
-| `?` | Matches exactly one character | `light?` matches `light1`, `lightA` |
+| `*` | Any run of characters | `geo*` matches `geo1`, `geo_sphere`, `geometry` |
+| `?` | Exactly one character | `light?` matches `light1`, `lightA` |
 
-**Where wildcards are used:**
+**Where wildcards work:**
 
-- **Render TOP** — `geometry`, `camera`, and `light` parameters accept wildcards to match multiple operators.
-- **Select operators** — `selectTOP`, `selectCHOP`, `selectSOP`, `selectDAT` use wildcards in their source parameter.
-- **`op.findChildren()`** — The `name` argument supports glob-style patterns.
-- **Parameter expressions** — Any parameter that references operator names by string.
+- **Render TOP**: `geometry`, `camera` and `lights` accept patterns to match several operators.
+- **Select operators**: `selectTOP`, `selectCHOP`, `selectSOP`, `selectDAT` take patterns in their source parameter.
+- **`findChildren()`**: the `name` argument takes glob patterns.
 
 ```python
-# Find all children whose names start with "particle"
 matches = base.findChildren(name='particle*')
 ```
 
@@ -92,31 +75,22 @@ matches = base.findChildren(name='particle*')
 
 ## 4. Null Operators as Intermediaries
 
-Null operators pass data through unchanged. Every operator family has one:
-
-| Family | Null Type |
-|--------|-----------|
-| TOP | `nullTOP` |
-| CHOP | `nullCHOP` |
-| SOP | `nullSOP` |
-| DAT | `nullDAT` |
-| MAT | `nullMAT` |
-
-**Use nulls for three purposes:**
+Null operators pass data through unchanged. Every family has one: `nullTOP`, `nullCHOP`, `nullSOP`, `nullPOP`,
+`nullDAT`, `nullMAT`, `nullCOMP`.
 
 ### Output points
 
-End every chain with a named null. Other operators select from the null rather than reaching into the middle of a chain.
+End every chain with a named null. Other operators reference the null rather than the middle of a chain, so you can
+change everything upstream without breaking them.
 
 ```python
 output = base.create(nullTOP, 'final_output')
 last_in_chain.outputConnectors[0].connect(output.inputConnectors[0])
-# Other components select from 'final_output'
 ```
 
 ### Breakpoints for debugging
 
-Insert a null to inspect intermediate values without disrupting the chain.
+Insert a null to inspect intermediate values without disturbing the chain, then read it with `td_values`.
 
 ```python
 debug_null = base.create(nullCHOP, 'debug_after_filter')
@@ -124,109 +98,93 @@ filter_chop.outputConnectors[0].connect(debug_null.inputConnectors[0])
 debug_null.outputConnectors[0].connect(next_op.inputConnectors[0])
 ```
 
-### Rename points
-
-Give a meaningful name to a data stream at a point where the auto-generated name is unclear.
-
 ---
 
 ## 5. Relative vs Absolute Paths
 
 ```python
-# Absolute paths — full path from root
+# Absolute paths: full path from root
 op('/project1/myComponent')
 
-# Relative paths — from the current operator's parent component
-op('noise1')                     # sibling in same component
-op('../otherComp/noise1')        # up one level, into another component
-op('./child/noise1')             # explicit relative into a child
+# Relative paths: from the operator's own network
+op('noise1')                     # sibling in the same COMP
+op('../otherComp/noise1')        # up one level, into another COMP
+op('./child/noise1')             # into a child
 
 # Special references
-parent()                         # parent component
+parent()                         # the COMP this operator is in
+parent(2)                        # two levels up
+parent.Rig                       # the nearest parent whose Parent Shortcut is 'Rig'
+op.MYCOMP                        # a COMP whose Global OP Shortcut is 'MYCOMP'
 me                               # the current operator
 root                             # scene root (/)
 ```
 
 **Guidelines:**
 
-- **Inside reusable components**, always use relative paths. This ensures the component works when copied or moved to a different location in the hierarchy.
-- **Across component boundaries** (e.g., referencing a global resource), absolute paths are acceptable.
-- **Global shortcuts** (e.g., `op.MYCOMP`) are an alternative to long absolute paths for well-known components.
+- **Inside reusable components**, use relative paths, so the component still works when copied or moved.
+- **Across component boundaries**, prefer shortcuts: `parent.Name` (set Parent Shortcut on the COMP) survives a
+  change of nesting depth that breaks `../../x`, and `op.NAME` (Global OP Shortcut) reaches a well-known component
+  from anywhere.
+- In `td_execute`, `me` is `from_op` (default `/`), and relative `op()` and `parent()` resolve from it.
 
 ---
 
 ## 6. Debugging
 
-### Scanning for errors
+### Finding errors
 
-Use the `td_errors` MCP tool to scan for errors and warnings in any operator tree. This checks cooking errors, expression errors, and missing references across all operators under a given path.
+`td_errors` reports errors, warnings, script errors and shader compile errors at a path and below. These are three
+separate lists in TouchDesigner, and a clean `errors()` alone proves nothing:
 
-### Common error sources
+| Problem | Where it shows |
+|---------|----------------|
+| Missing operator reference, bad expression | `errors()` on the operator, red in the editor |
+| A Python callback raised (DAT Execute, CHOP Execute, extension) | `scriptErrors()`: not an error or a warning |
+| A GLSL shader failed to compile | `warnings()`, details in its `<name>_info` DAT |
+| A Text DAT's `run()` raised | Only the textport |
 
-| Problem | Symptom |
-|---------|---------|
-| Missing operator reference | Parameter shows red, error like "operator not found" |
-| Expression error | Parameter shows red, Python traceback in error |
-| Missing external file | Operator shows warning, file path parameter highlighted |
-| Type mismatch on connection | Wire appears red or dashed, operator shows error |
-| Stale cache | Error persists for 1-2 frames after a fix (TD caches errors) |
+- **`errors()` and `warnings()` describe the last cook.** A fixed operator keeps its old error until it cooks again:
+  make it cook (`td_values` or `td_view` on it) before trusting the result.
+- **Script errors stay until cleared** (`clearScriptErrors()`), even after the code is fixed.
+- **An operator nothing reads never cooks,** so it can't show its error. `td_errors` cooks GLSL operators that have
+  never cooked.
 
-### Debugging with nulls
+### Checking TOPs
 
-```python
-# Insert a null to inspect data at a specific point in a chain
-debug_null = base.create(nullCHOP, 'debug1')
-source.outputConnectors[0].connect(debug_null.inputConnectors[0])
-
-# Now inspect debug_null's channels
-for chan in debug_null.chans():
-    print(f'{chan.name}: {chan.eval()}')
-```
-
-### Debugging TOPs
-
-```python
-# Save a TOP's current frame to disk for inspection
-top_op.save('/tmp/debug_frame.png')
-```
-
-Or use the `td_top_preview` MCP tool to capture a snapshot of any TOP.
+- **Don't trust a thumbnail or a glance.** `td_view` shows the image and says when it's black, one flat colour, or
+  transparent; `td_values` gives the mean, range and a grid of colours, and `compare_to` diffs two TOPs.
+- Numbers settle questions a picture can't: an 8-bit TOP clamps to 0..1, and a saturated image looks the same at
+  1.0 and 50.0.
 
 ---
 
 ## 7. Feedback TOP Pattern
 
-Feedback loops let a TOP read its own output from the previous frame, enabling effects that evolve over time.
+A Feedback TOP outputs the previous frame of the TOP named in its `top` parameter, so an image can build up over
+time.
 
 ```python
-# Create the feedback loop operators
 feedback = base.create(feedbackTOP, 'feedback1')
+decay = base.create(levelTOP, 'decay1')
 comp = base.create(compositeTOP, 'comp1')
-level = base.create(levelTOP, 'decay1')
 
-# Wire: feedback -> level (fade) -> composite <- new input
-feedback.outputConnectors[0].connect(level.inputConnectors[0])
-level.par.opacity = 0.95  # slight fade each frame prevents infinite buildup
-level.outputConnectors[0].connect(comp.inputConnectors[0])
-input_top.outputConnectors[0].connect(comp.inputConnectors[1])
+# feedback -> decay -> composite, with the new image as the composite's other input
+feedback.outputConnectors[0].connect(decay.inputConnectors[0])
+decay.par.opacity = 0.95                 # fade the old frame a little each time
+input_top.outputConnectors[0].connect(comp.inputConnectors[0])
+decay.outputConnectors[0].connect(comp.inputConnectors[1])
+comp.par.operand = 'maximum'             # the default, 'multiply', turns trails black
 
-# Close the loop — feedback reads from the composite
-feedback.par.top = comp.path
+feedback.par.top = comp                  # close the loop: the Target TOP
+feedback.inputConnectors[0].connect(input_top)   # passed through while reset is on
 ```
 
-**How it works:**
-
-1. `feedbackTOP` outputs the previous frame's result from the operator named in its `top` parameter.
-2. That previous frame passes through `levelTOP` which fades it slightly (opacity < 1.0).
-3. `compositeTOP` layers the faded previous frame with the new input.
-4. `feedbackTOP.par.top` points to the composite, closing the loop.
-
-**Applications:**
-
-- **Trails / motion blur** — composite + fade creates ghosting behind moving objects.
-- **Cellular automata** — a GLSL TOP in the feedback loop applies cellular rules each frame.
-- **Wave simulation** — a GLSL TOP reads the previous frame as a displacement map.
-- **Painting / accumulation** — new strokes composite onto the accumulated canvas.
+- **Choose the Composite TOP's `operand`.** It defaults to `multiply`. `maximum` keeps the brighter of new and old;
+  `add` brightens until it clips; `over` puts input 0 on top, so an opaque new image hides the trail completely.
+- Use a float format (`rgba16float`) for long trails: 8-bit fades get stuck at low values.
+- Pulse `feedback.par.resetpulse` to clear it.
+- A GLSL TOP in the loop can do cellular automata, wave simulation or painting.
 
 ---
 
@@ -235,8 +193,7 @@ feedback.par.top = comp.path
 ### TOP to image file
 
 ```python
-top.save('output.png')       # supports .png, .jpg, .tga, .bmp, .exr
-# For image sequences:
+top.save('output.png')       # .png, .jpg, .tif, .exr ...
 top.save(f'frame_{me.time.frame:04d}.png')
 ```
 
@@ -250,11 +207,15 @@ recorder.par.record = True   # start recording
 # recorder.par.record = False  # stop recording
 ```
 
+**With Realtime on, a recording judders:** when a frame runs late, TD skips ahead to keep time, and the movie gets
+the jump. For a clean render, turn Realtime off (`project.realTime = False`) so every frame is drawn, then turn it
+back on.
+
 ### CHOP to file
 
 ```python
 fileout = base.create(fileoutCHOP, 'save1')
-fileout.par.file = 'data.clip'   # supports .clip, .chan, .bclip
+fileout.par.file = 'data.clip'   # .clip, .chan, .bclip
 source.outputConnectors[0].connect(fileout.inputConnectors[0])
 ```
 
@@ -262,8 +223,7 @@ source.outputConnectors[0].connect(fileout.inputConnectors[0])
 
 ```python
 dat.save('output.csv')          # or .txt, .json
-# For continuous export, use fileoutDAT:
-fileout = base.create(fileoutDAT, 'export1')
+fileout = base.create(fileoutDAT, 'export1')   # for continuous export
 ```
 
 ### SOP to file
@@ -274,98 +234,131 @@ sop.save('output.obj')          # or .bgeo
 
 ---
 
-## 9. Common Anti-Patterns to Avoid
+## 9. Common Anti-Patterns
 
 | Anti-Pattern | Problem | Fix |
 |-------------|---------|-----|
-| Creating operators without checking positions | Nodes pile up at (0,0) or overlap existing nodes | Use `td_layout` or `td_find_empty` MCP tools before creating |
-| Long chains without null intermediaries | Hard to debug, hard to tap into mid-chain | Insert named nulls at logical stages |
-| Absolute paths inside reusable components | Component breaks when moved or duplicated | Use relative paths (`op('sibling')`, `parent()`, `me`) |
-| Forgetting render/display flags on SOPs | Geometry COMP appears empty or renders wrong SOP | Set render and display flags on the final SOP in the chain |
-| Placing SOPs outside a Geometry COMP | SOPs outside geo COMPs cannot be rendered in 3D | Always create SOPs inside a `geometryCOMP` |
-| Making HTTP requests to AcroMCP from `td_execute` | Deadlock — TD's webserver is single-threaded and cannot serve a request while handling one | Never call back to AcroMCP from within executed code |
-| Deeply nested expressions referencing distant operators | Fragile, hard to trace when they break | Use intermediary parameters or nulls to simplify references |
-| Creating and destroying operators in the same frame | TouchDesigner crash | Create persistent operators and reuse them, or use `run()` with `delayFrames=1` to defer destruction to a later frame |
+| Creating operators with Python and not placing them | Nodes pile up at 0,0 | `td_build`, or `td_arrange` afterwards |
+| Long chains without nulls | Hard to debug or tap into | Named nulls at each stage |
+| Absolute paths inside reusable components | Breaks when moved or copied | Relative paths, `parent()`, parent shortcuts |
+| Forgetting render flags, or the default `torus1` | Empty render, or an extra torus | Flag your SOP or POP; turn `torus1`'s flags off (`td_guide` topic `rendering`) |
+| SOPs outside a Geometry COMP | Can't be rendered | Create them inside a `geometryCOMP` |
+| Calling AcroMCP over HTTP from `td_execute` | Deadlock: the server is busy with your request | Never call back into AcroMCP from executed code |
+| Destroying or reloading the COMP that hosts the server (`/AcroMCP`) from a request | The request never finishes | Leave it alone; restart TD instead |
+| Creating and destroying an operator in the same frame | Can crash TouchDesigner | Reuse it, or destroy it on a later frame with `run()` |
 
 ---
 
 ## 10. Frame-Sensitive Operations
 
-Some operations require waiting one or more frames to complete properly.
+Some operations need one or more frames to pass.
 
 ### Operator creation and destruction
 
-**Never create and destroy an operator in the same frame.** This can cause TouchDesigner to crash. If you need temporary operators:
+**Never create and destroy an operator in the same frame:** it can crash TouchDesigner. For temporary operators:
 
-- **Preferred:** Create a persistent operator and reuse it (set parameters to empty/minimal when idle)
-- **Alternative:** Use `run()` with `delayFrames=1` to defer destruction:
+- **Preferred:** keep a persistent operator and reuse it.
+- **Otherwise:** destroy it on a later frame. `delayRef=op('/ui')` times the delay on the UI clock, which keeps
+  running while the timeline is paused; without it, nothing fires until play resumes.
 
 ```python
-# BAD — may crash TD
 temp = base.create(opviewerTOP)
 temp.par.opviewer = target.path
-temp.save('/tmp/capture.png')
-temp.destroy()  # Crash! Same frame as create
-
-# GOOD — deferred destruction
-temp = base.create(opviewerTOP)
-temp.par.opviewer = target.path
-run('op(args[0]).destroy()', temp.path, delayFrames=1)
-# Destruction happens next frame
+# temp.destroy() here would be in the same frame as create(): never
+run("op(args[0]).destroy() if op(args[0]) else None", temp.path, delayFrames=2, delayRef=op('/ui'))
 ```
 
 ### OP Viewer TOP rendering
 
-An OP Viewer TOP needs **1 frame** after setting its `opviewer` parameter before the image is fully rendered. Force cooking (`cook(force=True)`) is not sufficient.
+An OP Viewer TOP needs at least a frame after its `opviewer` parameter is set before the image is right, and often
+more. `cook(force=True)` isn't enough. `td_view` handles this for you.
 
-```python
-opviewer.par.opviewer = target.path
-# Image not ready yet!
-run('args[0].save("/tmp/capture.png")', opviewer, delayFrames=1)
-# Image saved after 1 frame delay
-```
+### Time doesn't pass inside one call
+
+`cook(force=True)` cooks the operator now but doesn't advance time: a feedback loop doesn't accumulate within one
+`td_execute`. Anything that needs frames to pass needs separate calls, or `run(..., delayFrames=N)`.
 
 ### TOP resolution changes
 
-After changing a TOP's resolution parameters, the new resolution may not be reflected until the next frame.
-
-### Extension reinitialization
-
-Extensions automatically reinitialize when their source TextDAT changes. If the TextDAT has `syncfile = True` (synced to an external .py file), **editing the .py file on disk triggers reinitialization**.
-
-This means `__init__` code runs again. Extensions should **never create persistent operators** — use MCP tools to create component structure, and have extensions simply reference existing operators:
-
-```python
-# BAD — don't create operators in extensions
-def __init__(self, ownerComp):
-    self.helper = ownerComp.create(nullTOP, 'helper')
-
-# GOOD — reference operators that already exist in the component
-def __init__(self, ownerComp):
-    self.helper = ownerComp.op('helper')  # created via MCP, not extension
-```
+After changing a TOP's resolution parameters, the new size may only show on the next frame.
 
 ---
 
-## 11. Performance Tips
+## 11. Execute DATs
 
-### Cook management
+Callback DATs fire only when they know what to watch **and** the callback's toggle is on:
 
-- Set the **Cook Type** parameter on null TOPs/CHOPs to "Manual" for expensive operations that don't need to update every frame.
-- Use **Select operators** to reference an existing result instead of duplicating an entire chain.
+| DAT | Watches (empty by default unless noted) | Callback toggles |
+|-----|------------------------------------------|------------------|
+| `chopexecuteDAT` | `chop` | `offtoon`, `whileon`, `ontooff`, `whileoff`, `valuechange` (on) |
+| `datexecuteDAT` | `dat` | `tablechange` (on), `rowchange`, `colchange`, `cellchange`, `sizechange` |
+| `parameterexecuteDAT` | `op` **and** `pars` (a pattern, e.g. `*`) | `valuechange` (on), `expressionchange`, ... |
+| `panelexecuteDAT` | `panels` (default `..`, its own COMP) and `panelvalue` (default `select`) | `offtoon` (on), `ontooff`, ... |
+| `opexecuteDAT` | `op` | `precook`, `postcook`, `namechange`, ... (all off) |
+| `executeDAT` | nothing | `start`, `create`, `framestart`, `frameend`, ... (all off) |
 
-### Resolution control
+```python
+ce = base.create(chopexecuteDAT, 'lfo_exec')
+ce.par.chop = 'lfo1'          # until this is set, nothing fires
+ce.par.offtoon = True         # and the callback's toggle
+```
 
-- Limit the resolution of intermediate TOPs. Full resolution is often only needed at the final output stage.
-- Use the `Resolution` parameter on TOPs to downsample intermediate steps.
+- A callback that raises is a **script error**, not an error: `td_errors` shows it, `errors()` doesn't.
+- Edit the callbacks with `td_dat` on the DAT itself.
 
-### Monitoring
+---
 
-- **Perform CHOP** — creates channels with cook time, GPU time, and frame data for any operator.
-- **Performance Monitor** — TD's built-in dialog (Alt+Y) shows per-operator cook times.
+## 12. Extensions
 
-### General guidance
+An extension is a Python class on a COMP (Extensions page): `ext0object` holds the Python that makes it, e.g.
+`op('./MyExt').module.MyExt(me)`, and `ext0promote` makes its UpperCase members reachable on the COMP itself.
 
-- Disable (bypass) operators that are not currently needed rather than deleting them.
-- Avoid Python expressions in parameters when a simpler export CHOP or expression CHOP can do the same job — Python parameter expressions are slower than native TD expressions.
-- Group related operators into components to keep networks clean and limit cook propagation.
+- **`ext0object` must stay in constant mode.** It is Python source that TD evaluates; in expression mode it breaks.
+- **Editing the extension's DAT re-runs `__init__`** (also when its synced `.py` file changes). Keep `__init__` cheap
+  and free of side effects: never create operators there. Reference operators that already exist:
+
+```python
+# BAD: runs again on every edit
+def __init__(self, ownerComp):
+    self.helper = ownerComp.create(nullTOP, 'helper')
+
+# GOOD: build the structure once (td_build), then just reference it
+def __init__(self, ownerComp):
+    self.helper = ownerComp.op('helper')
+```
+
+- Calling `appendFloat()` and the other `append*()` methods again **replaces** a custom parameter of that name, and
+  resets its value. Check `hasattr(comp.par, 'Name')` first if `__init__` builds parameters.
+- More in `td_guide` topic `python`.
+
+---
+
+## 13. Annotations
+
+Annotations are `annotateCOMP`s. Their text is in the custom parameters `Titletext` and `Bodytext`, so read and set
+them with `td_op` and `td_set_par`. With `encloseops` on (the default), dragging one drags the operators inside it.
+
+---
+
+## 14. Performance
+
+- **Nothing cooks unless something pulls it:** a wire to something that cooks, a parameter reference, an export, an
+  output device, or a viewer that's on screen. A CHOP with no output wire and nothing reading it doesn't cook, so its
+  values go stale; turning its viewer flag on only helps while that network is visible.
+- **Simple Python expressions are cheap.** TD evaluates common expressions such as `op('lfo1')['chan1']` or
+  `parent().par.Speed * 2` in its own optimized engine and caches the results, so don't replace them with exports
+  for speed.
+- **Null CHOP `cooktype`:** `selective` cooks downstream only when the chosen things (values, names, range) change;
+  useful after a noisy input whose result rarely changes. The Null TOP has no such setting.
+- Lower the resolution of intermediate TOPs; full size is usually only needed at the end.
+- Bypass operators you don't need right now rather than deleting them.
+- **Measure:** `td_perf` lists the operators under a path that cook, slowest first, with CPU and GPU time. In TD,
+  the Perform CHOP and the Performance Monitor do the same.
+
+### Python performance traps
+
+- **Worker threads must not touch TouchDesigner at all**: no `op()`, no parameters, not even reading. Do the work in
+  the thread with plain Python, put the result on a `queue.Queue`, and read the queue from the main thread (an
+  Execute DAT's `onFrameStart`).
+- **Changing a stored object in place doesn't tell anyone.** `comp.fetch('data')['x'] = 1` updates the dict, but
+  expressions and operators that read it aren't told to recook. Call `comp.store('data', d)` after changing it.

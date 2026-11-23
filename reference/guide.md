@@ -1,85 +1,144 @@
 # TouchDesigner Guide
 
-## CRITICAL: Your Prior Knowledge is Unreliable
+## Your Prior Knowledge Is Unreliable
 
-TouchDesigner has a unique Python API. Your pre-trained knowledge about TD parameters, operator types, and API methods is often incorrect. ALWAYS:
-- Verify parameter names with `td_op` or `td_get_par` before setting them
-- Use `td_children` to explore the scene before creating operators
-- Check existing operator positions before creating new ones to avoid overlap
-- Read this guide before starting any TD task
+TouchDesigner's Python API and parameter names are unusual, and what you remember about them is often wrong (so
+were earlier versions of these guides). So:
 
-## Deep-Dive Reference
+- **Learn the real names before you set them:** `td_op` with `type` (e.g. `noiseTOP`) lists a type's parameters, and
+  `pars` gives their menu items. A wrong name in `td_set_par` or `td_build` fails and lists the closest real ones.
+- **Look before you build:** `td_children`, `td_layout`, `td_editor`.
+- **Check after you change something:** read the write's `check`, then look (`td_view`) or measure (`td_values`).
+  A clean `errors()` proves little: `td_errors` also reads warnings, script errors and shader logs.
 
-For detailed information beyond this guide, use `td_guide` with a topic:
-- `td_guide(topic="operators")` — Operator types, data conversion, complete type lists
-- `td_guide(topic="rendering")` — 3D rendering, cameras, lights, materials, instancing
-- `td_guide(topic="glsl")` — GLSL shaders, uniforms, built-in functions
-- `td_guide(topic="patterns")` — Layout rules, debugging, feedback loops, data saving
-- `td_guide(topic="pops")` — GPU particles, Point Operators, POPs vs SOPs
-- `td_guide(topic="networking")` — OSC, MIDI, DMX, Serial, UDP/TCP, WebSockets, NDI
-- `td_guide(topic="audio")` — Audio CHOPs, spectrum analysis, synthesis, mixing
+## Topics
 
-## MCP Tools Quick Reference
+`td_guide(topic=...)` for more:
 
-| Tool | Purpose | Key Params |
+- `operators`: families, defaults that bite, conversions, every type name
+- `chops`: channel sources and processing, the Timer CHOP, exports, CHOP traps
+- `python`: TD's Python API, the cook model, `run()`, threads, storage, custom parameters, extensions
+- `ui`: panel COMPs, panel values, checking a UI with `td_view` and `td_panel_click`
+- `patterns`: layout, debugging, Execute DATs, feedback, saving, performance traps
+- `rendering`: 3D scenes, cameras, lights, materials, instancing
+- `glsl`: GLSL TOP, MAT and POP: what TD declares, uniforms, compile errors
+- `pops`: GPU points and particles
+- `networking`: OSC, MIDI, DMX, serial, UDP/TCP, WebSockets, NDI
+- `audio`: audio CHOPs, spectrum analysis, synthesis
+
+## MCP Tools
+
+| Tool | Purpose | Key params |
 |------|---------|------------|
-| `td_health` | Check if TD is running, get version info | (none) |
-| `td_execute` | Run Python code in TD (captures stdout/stderr) | `code`, `from_op?` |
-| `td_op` | Inspect operator details and all parameters | `path`, `extra?` |
-| `td_children` | List child operators with depth/tag filtering | `path?`, `depth?`, `tags?` |
-| `td_get_par` | Read a parameter value and metadata | `path`, `name` |
-| `td_set_par` | Set a parameter value | `path`, `name`, `value` |
-| `td_top_preview` | Save TOP as PNG, returns file path to read | `path` |
-| `td_pane` | Get current network editor pane state | (none) |
-| `td_selection` | Get currently selected operators | (none) |
-| `td_bounds` | Get bounding box of op (incl. docked ops) | `path` |
-| `td_layout` | List children with positions, sorted by X then Y | `path?` |
-| `td_errors` | Error/warning report for op tree | `path?`, `recurse?` |
-| `td_find_empty` | Find clear position for new ops | `path`, `w?`, `h?`, `margin?` |
+| `td_health` | Build, project, frame rate, whether the timeline is playing | |
+| `td_instances` | Running TouchDesigners, and which one this server uses | |
+| `td_execute` | Run Python; returns the last line's value if it's an expression | `code`, `from_op?` |
+| `td_op` | An operator: wires, flags, problems, parameters changed from default. Or a type's parameters | `path` or `type`, `pars?`, `all?` |
+| `td_children` | Operators under a path | `path?`, `depth?`, `type?`, `name?`, `tags?`, `wires?` |
+| `td_set_par` | Set parameters, as one undo step | `path`, `pars` |
+| `td_dat` | Read a DAT, or replace its text or a range, or find and replace | `path`, `range?`, `text?`, `find?`, `replace?` |
+| `td_build` | Create, set, wire and place a group of operators | `parent`, `ops` |
+| `td_arrange` | Tidy a network, or just some operators in it | `path`, `ops?` |
+| `td_layout` | Children with positions and sizes; `space` finds a clear spot | `path?`, `space?` |
+| `td_view` | See any operator: a TOP's image, or another operator's viewer | `path`, `size?`, `delay_frames?`, `pulse?` |
+| `td_values` | Numbers: a TOP's mean, range and colour grid; CHOP stats; point counts; DAT rows | `path`, `grid?`, `compare_to?` |
+| `td_panel_click` | Click a panel COMP at u,v | `path`, `u`, `v`, `clicks?`, `button?` |
+| `td_editor` | What the user's network editor shows, and what's selected | |
+| `td_errors` | Errors, warnings, script errors and shader compile logs | `path?`, `recurse?` |
+| `td_perf` | Frame rate and time, and the slowest operators | `path?`, `top?` |
+| `td_guide` | These guides | `topic?` |
+| `td_help` | The official page for an operator or class; `live` lists a class's Python members | `query`, `section?`, `live?` |
 
 ## Common Workflows
 
-### Exploring the Scene
+### Exploring the scene
+
 ```
-1. td_health              -> Confirm TD is running
-2. td_children(path="/")  -> See top-level structure
-3. td_children(path="/project1", depth=2) -> Explore deeper
-4. td_op(path="/some/op") -> Inspect specific operator params
+1. td_health                                  -> TD is running; is the timeline playing?
+2. td_children(path="/")                      -> top-level structure
+3. td_children(path="/project1", depth=2, type="TOP")
+4. td_op(path="/project1/noise1")             -> what's been changed, wires, problems
+5. td_editor                                  -> what the user is looking at
 ```
 
-### Creating Operators
+### Building
+
 ```
-1. td_layout(path="/target/comp")      -> See existing children + positions
-2. td_find_empty(path="/target/comp")  -> Get clear position for new op
-3. td_execute(code="...")              -> Create the operator at that position
+1. td_op(type="noiseTOP", pars="resolution* type")      -> real names and menu items
+2. td_build(parent="/project1", ops=[
+     {name: "noise1", type: "noiseTOP", pars: {resolutionw: 512, resolutionh: 512}},
+     {name: "level1", type: "levelTOP", inputs: ["noise1"], pars: {opacity: 0.5}},
+     {name: "out1", type: "nullTOP", inputs: ["level1"]}])
+3. Read the reply's check: overlaps, new errors
+4. td_view(path="/project1/out1") or td_values(path="/project1/out1")
 ```
+
+`td_build` checks everything before changing anything, places the new operators tidily, and updates an operator
+that already exists with that name, so running it again is safe. `td_arrange` tidies afterwards.
+
+### Setting parameters
+
+```
+td_set_par(path="/project1/noise1", pars={
+  "period": 2,                                  # a value
+  "type": "simplex3d",                          # a menu takes an item's name or label
+  "amp": {"expr": "absTime.seconds % 1"},       # an expression
+  "tx": {"bind": "parent().par.Offset"},        # a bind
+  "seed": {"reset": true}})                     # back to default
+td_set_par(path="/project1/glsl1", pars={"vec": [{"name": "uTime", "valuex": {"expr": "absTime.seconds"}}]})
+```
+
+A sequence (like the GLSL TOP's `vec`) takes a list of blocks and sets the block count. `{pulse: true}` presses a
+pulse parameter.
+
+### Editing a script or shader
+
+`td_dat` reads and edits any DAT: a callbacks DAT, an extension, a GLSL TOP's `<name>_pixel`. `find`/`replace`
+changes every match; `text` with `range` replaces lines. A DAT synced to a file keeps the file's line endings.
+Editing an extension's DAT re-runs its `__init__`. After a shader edit, run `td_errors` on the GLSL operator.
+
+### Checking your work
+
+- `td_view` for a picture; it says when the image is black, one flat colour or transparent.
+- `td_values` for numbers: often more reliable than a picture. `compare_to` diffs two operators.
+- `td_errors` after any change; `td_perf` when the frame rate drops.
+
+## Python in td_execute
+
+- The code runs like a notebook cell: one namespace, and the last line's value comes back if it's an expression.
+  `print()` comes back as stdout. An exception fails the call with its traceback.
+- `me` is `from_op` (default `/`), and relative `op()` and `parent()` resolve from it.
+- Each call is one undo step.
+- **Time doesn't advance inside a call.** Anything that needs frames to pass needs another call, or
+  `run(..., delayFrames=N, delayRef=op('/ui'))` (the `/ui` clock keeps going while the timeline is paused).
+
 ```python
-# Create at the position returned by td_find_empty
-new_op = op('/components').create(constantTOP, 'myConstant')
-new_op.nodeCenterX = 400  # use x from td_find_empty
-new_op.nodeCenterY = 0    # use y from td_find_empty
+# Find operators
+op('/project1/noise1')     # by absolute path
+op('noise1')               # relative to me
+op.SHORTCUT                # a COMP's Global OP Shortcut
+parent()                   # the COMP me is in
+me                         # the current operator (from_op in td_execute)
 
-# Connect operators
-op1.outputConnectors[0].connect(op2.inputConnectors[0])
-```
+# Create, place and connect
+base = op('/project1')
+n = base.create(constantTOP, 'const1')
+n.nodeX, n.nodeY = 400, 0  # made in Python, it lands at 0,0 otherwise
+n.outputConnectors[0].connect(op('/project1/null1').inputConnectors[0])
 
-### Setting Parameters
-```python
-# Simple value — use td_set_par tool directly
-# td_set_par(path="/some/op", name="tx", value=100)
+# Parameters
+p = n.par.colorr           # a Par object
+p.eval()                   # the current value, whatever the mode
+p.val                      # the constant-mode value only; setting it switches to constant mode
+p.expr = 'absTime.seconds % 1'   # setting it switches to expression mode
+p.bindExpr = "op('/project1/ctrl').par.Level"
+p.mode                     # ParMode.CONSTANT, EXPRESSION, EXPORT or BIND
+p.default
 
-# Expression — use td_execute
-op('/some/op').par.tx.expr = "me.time.seconds"
-op('/some/op').par.tx.mode = ParMode.EXPRESSION
-
-# Export — use td_execute
-op('/chop1').export(op('/some/op'), 'tx')
-```
-
-### Viewing TOP Output
-```
-1. td_top_preview(path="/some/top")  -> Returns {file: "C:\\...\\preview.png"}
-2. Use Read tool on the returned file path to view the image
+# Children
+base.findChildren(maxDepth=1)
+base.findChildren(type=TOP, name='noise*')
+base.findChildren(tags=['version_tracking'])
 ```
 
 ## Operator Families
@@ -90,52 +149,16 @@ op('/chop1').export(op('/some/op'), 'tx')
 | **CHOP** | Channels/data | `constantCHOP`, `nullCHOP`, `filterCHOP`, `selectCHOP`, `mathCHOP`, `noiseCHOP`, `timerCHOP` |
 | **SOP** | 3D geometry | `sphereSOP`, `boxSOP`, `gridSOP`, `nullSOP`, `transformSOP`, `mergeSOP` |
 | **POP** | GPU points/particles | `particlePOP`, `gridPOP`, `spherePOP`, `noisePOP`, `transformPOP`, `nullPOP` |
-| **DAT** | Text/tables | `textDAT`, `tablDAT`, `selectDAT`, `nullDAT`, `webDAT`, `oscDAT` |
+| **DAT** | Text/tables | `textDAT`, `tableDAT`, `selectDAT`, `nullDAT`, `webclientDAT`, `oscinDAT` |
 | **COMP** | Containers | `baseCOMP`, `containerCOMP`, `geometryCOMP`, `cameraCOMP`, `lightCOMP` |
-| **MAT** | Materials | `pbrMAT`, `phongMAT`, `constantMAT` |
+| **MAT** | Materials | `pbrMAT`, `phongMAT`, `constantMAT`, `glslMAT` |
 
-## TD Python Basics
-
-```python
-# Find operators
-op('/path/to/op')          # by absolute path
-op('relative')             # relative to current
-op.SHORTCUT               # by global shortcut
-parent()                  # parent component
-me                        # current op (via from_op in td_execute)
-
-# Create operators
-new_op = parent.create(constantTOP, 'name1')
-new_op.nodeCenterX = 400
-new_op.nodeCenterY = 0
-
-# Connect
-op1.outputConnectors[0].connect(op2.inputConnectors[0])
-
-# Parameters
-op1.par.paramname           # parameter object
-op1.par.paramname.val       # get/set value
-op1.par.paramname.eval()    # evaluate (resolves expressions)
-op1.par.paramname.expr      # get/set expression string
-op1.par.paramname.default   # default value
-op1.par.paramname.mode      # ParMode.CONSTANT, ParMode.EXPRESSION
-
-# Children
-comp.findChildren(maxDepth=1)
-comp.findChildren(tags=['version_tracking'])
-comp.selectedChildren       # currently selected in UI
-
-# Position
-op1.nodeCenterX, op1.nodeCenterY  # get/set position
-```
-
-## Code Conventions
+## Conventions in This Project
 
 - **Public methods**: UpperCamelCase (e.g., `SaveTox()`, `CreateComponent()`)
 - **Private methods**: `_camelCase` (e.g., `_ensureComponentPage()`)
 - **Pulse handlers**: `pulse_Parametername` (e.g., `pulse_Checkforupdates`)
-- **Custom parameters**: Capitalized first letter (e.g., `Fadetime`, `Externaltoxpath`)
-- **TD built-in params**: lowercase (e.g., `tx`, `ty`, `display`, `externaltox`)
-- **Sync-to-file**: Extension TextDATs use `syncfile = True` — TD auto-reloads on disk changes. No need to call `reinitextensions`.
-- **Node placement**: ALWAYS check existing children positions before creating operators. Query first, choose a clear spot.
+- **Custom parameters**: capitalized first letter (e.g., `Fadetime`, `Externaltoxpath`)
+- **Built-in parameters**: lowercase (e.g., `tx`, `display`, `externaltox`)
+- **Synced extensions**: extension DATs sync to `.py` files, and TD reloads them when the file changes.
 - **Tag discovery**: `root.findChildren(tags=['my_tag'])`

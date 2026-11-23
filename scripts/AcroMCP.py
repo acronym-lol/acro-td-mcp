@@ -120,7 +120,7 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         except Exception:
             print(traceback.format_exc())
 
-        # Follow: the highest operator id seen, found on the first write; a count of
+        # Follow: the highest operator id before the current write; a count of
         # shows, so a late pan can tell a newer one has come; and whether a pan into
         # a new network is still waiting for the owner change to land
         self._highId = None
@@ -1392,23 +1392,21 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         return bool(par is not None and par.eval() and not ui.performMode)
 
     def _scanBegin(self):
-        """Before a write: catch up on operators made since, so _scanEnd finds only this write's."""
+        """
+        Before a write: note the highest operator id, so _scanEnd finds exactly what the
+        write made. A pass over every operator, about 1.2 ms on a 6,000-operator project.
+        """
         try:
-            if self._highId is None:
-                # About 1 ms on a 6,000-operator project, once
-                self._highId = max(o.id for o in root.findChildren(includeUtility=True))
-            else:
-                _, self._highId = core.scan_new(op, self._highId)
+            self._highId = core.highest_id(root.findChildren(includeUtility=True))
             return True
         except Exception:
             print(traceback.format_exc())
             return False
 
     def _scanEnd(self):
-        """After a write: the operators it made."""
+        """After a write: the operators it made, oldest first."""
         try:
-            made, self._highId = core.scan_new(op, self._highId)
-            return made
+            return core.made_since(root.findChildren(includeUtility=True), self._highId)
         except Exception:
             print(traceback.format_exc())
             return []
@@ -1618,6 +1616,10 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             for step in plan:
                 if step['op'] is None:
                     step['op'] = net.create(step['type'], step['name'])
+                    if step['op'].name != step['name']:
+                        # Button and Slider COMPs add a 1 to a name without a trailing digit
+                        # (play -> play1); renaming sticks, and a re-run then finds it
+                        step['op'].name = step['name']
             for step in plan:
                 o = step['op']
                 if 'comment' in step:

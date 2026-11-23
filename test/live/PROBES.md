@@ -120,6 +120,11 @@ Probed on 2025.32820 with `scratchpad` scripts. The behaviour is covered by `fol
 - **`op(id)` takes an operator id.** Ids are handed out in creation order and never reused, so the ids above
   the highest one seen are exactly the new operators. A destroyed operator leaves a gap: six ids were missing
   between the project's highest id and the next new operator.
+- **But the gaps can be huge, so don't walk ids to find new operators** (found 2026-11-23). After a session that
+  made and destroyed hundreds of throwaway operators outside any write, the next new operator's id was 1,562 above
+  the highest one AcroMCP had seen. A walk upward from there that gave up after 256 misses never found anything
+  again, and every check after a write went quiet. Now each write takes the highest existing id before it runs
+  and collects every operator above it afterwards (`highest_id`, `made_since`): two passes over all operators.
 - **Finding the highest id is cheap.** `max(o.id for o in root.findChildren(includeUtility=True))` took 1.2 ms
   over 6,130 operators. 64 `op(id)` lookups took 0.02 ms.
 - **`pane.x`, `pane.y` are the network point at the pane's centre.** Values set read back exactly, and setting

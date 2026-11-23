@@ -2,19 +2,23 @@
 
 A practical reference for network communication in TouchDesigner. Covers OSC, MIDI, DMX, Serial, UDP/TCP, WebSockets, and NDI.
 
+Snippets assume `base` is the COMP you're building in, e.g. `base = op('/project1')`. Check parameter names with
+`td_op` and `type` before relying on them.
+
 ---
 
 ## Protocol Quick Reference
 
 | Protocol | Use Case | Operators | Transport |
 |----------|----------|-----------|-----------|
-| **OSC** | Control messages, inter-app | `oscInCHOP`, `oscOutCHOP`, `oscInDAT`, `oscOutDAT` | UDP |
+| **OSC** | Control messages, inter-app | `oscinCHOP`, `oscoutCHOP`, `oscinDAT`, `oscoutDAT` | UDP |
 | **MIDI** | Music hardware, controllers | `midiinCHOP`, `midioutCHOP`, `midiinDAT`, `midieventDAT` | USB/Serial |
 | **DMX** | Stage lighting | `dmxinCHOP`, `dmxoutCHOP` | Serial/Art-Net/sACN |
 | **Serial** | Arduino, custom hardware | `serialDAT`, `serialCHOP` | RS-232/USB |
-| **UDP** | Fast, unreliable messaging | `udpinDAT`, `udpoutDAT`, `udpinCHOP`, `udpoutCHOP` | UDP |
+| **UDP** | Fast, unreliable messaging | `udpinDAT`, `udpoutDAT` | UDP |
 | **TCP** | Reliable messaging | `tcpipDAT` | TCP |
 | **WebSocket** | Web communication | `websocketDAT` | TCP |
+| **HTTP** | Web requests and servers | `webclientDAT`, `webserverDAT` | TCP |
 | **NDI** | Video over IP | `ndiinTOP`, `ndioutTOP` | UDP/TCP |
 
 ---
@@ -28,7 +32,7 @@ OSC is the most common protocol for real-time control between applications. It u
 Receive OSC messages as CHOP channels.
 
 ```python
-osc_in = parent.create(oscInCHOP, 'osc_in')
+osc_in = base.create(oscinCHOP, 'osc_in')
 osc_in.par.port = 7000              # listen port
 osc_in.par.active = True
 # Channels auto-create from incoming OSC addresses
@@ -41,14 +45,14 @@ osc_in.par.active = True
 | `port` | UDP port to listen on |
 | `active` | Enable/disable receiving |
 | `oscaddressscope` | Filter addresses (e.g., `^*accel*` excludes accelerometer) |
-| `stripsegments` | Remove prefix segments from channel names |
+| `stripprefixes` | Remove leading address segments from channel names |
 
 ### OSC Out CHOP
 
 Send CHOP channels as OSC messages.
 
 ```python
-osc_out = parent.create(oscOutCHOP, 'osc_out')
+osc_out = base.create(oscoutCHOP, 'osc_out')
 osc_out.par.netaddress = '192.168.1.100'
 osc_out.par.port = 8000
 osc_out.par.active = True
@@ -66,8 +70,8 @@ osc_out.par.active = True
 ### OSC DATs
 
 For message-based OSC (vs continuous channels):
-- `oscInDAT` — Receive messages as table rows
-- `oscOutDAT` — Send messages with `sendOSC()` method
+- `oscinDAT` — Receive messages as table rows
+- `oscoutDAT` — Send messages with `sendOSC()` method
 
 ```python
 # Send OSC bundle from DAT
@@ -84,7 +88,7 @@ MIDI connects to hardware controllers, synthesizers, and DAWs.
 ### MIDI In CHOP
 
 ```python
-midi_in = parent.create(midiinCHOP, 'midi_in')
+midi_in = base.create(midiinCHOP, 'midi_in')
 midi_in.par.id = 0                  # device ID from MIDI Device Mapper
 midi_in.par.active = True
 midi_in.par.simplified = True       # auto-create channels
@@ -99,12 +103,12 @@ midi_in.par.simplified = True       # auto-create channels
 | `notescope` | Note range (e.g., `0-127`, `60-72`) |
 | `controlname` | Base name for CC channels (e.g., `c`) |
 | `controlind` | Controller indices (e.g., `1-10`, `64`) |
-| `velocity` | How to handle velocity (off, amplitude, separate) |
+| `velocity` | How to record velocity: `veloff`, `velencode` (as note amplitude), `velsep` (separate channels) |
 
 ### MIDI Out CHOP
 
 ```python
-midi_out = parent.create(midioutCHOP, 'midi_out')
+midi_out = base.create(midioutCHOP, 'midi_out')
 midi_out.par.id = 0                 # output device ID
 midi_out.par.active = True
 ```
@@ -138,7 +142,7 @@ DMX controls stage lighting. TouchDesigner supports multiple interfaces:
 ### DMX Out CHOP
 
 ```python
-dmx_out = parent.create(dmxoutCHOP, 'dmx_out')
+dmx_out = base.create(dmxoutCHOP, 'dmx_out')
 dmx_out.par.interface = 'artnet'    # or 'serial', 'sacn', 'kinet'
 dmx_out.par.netaddress = '2.0.0.1'  # Art-Net node IP
 dmx_out.par.net = 0                 # Art-Net net (0-127)
@@ -159,7 +163,7 @@ dmx_out.par.active = True
 ### DMX In CHOP
 
 ```python
-dmx_in = parent.create(dmxinCHOP, 'dmx_in')
+dmx_in = base.create(dmxinCHOP, 'dmx_in')
 dmx_in.par.interface = 'artnet'
 dmx_in.par.net = 0
 dmx_in.par.subnet = 0
@@ -185,7 +189,7 @@ For Arduino, custom hardware, and legacy devices.
 ### Serial DAT
 
 ```python
-serial = parent.create(serialDAT, 'serial')
+serial = base.create(serialDAT, 'serial')
 serial.par.port = 'COM3'            # or '/dev/ttyUSB0' on macOS/Linux
 serial.par.baudrate = 9600          # match your device
 serial.par.databits = 8
@@ -205,8 +209,8 @@ serial.par.active = True
 
 ```python
 serial = op('serial')
-serial.send('Hello\n')              # send string
-serial.send(bytes([0x01, 0x02]))    # send bytes
+serial.send('Hello', terminator='\n')   # strings; the default terminator is a null character
+serial.sendBytes(0x01, 0x02)            # raw bytes
 ```
 
 ### Callbacks
@@ -226,7 +230,7 @@ Fast, connectionless messaging. No guarantee of delivery.
 ### UDP In DAT
 
 ```python
-udp_in = parent.create(udpinDAT, 'udp_in')
+udp_in = base.create(udpinDAT, 'udp_in')
 udp_in.par.port = 5000
 udp_in.par.format = 'permessage'    # one row per message
 udp_in.par.active = True
@@ -235,20 +239,18 @@ udp_in.par.active = True
 ### UDP Out DAT
 
 ```python
-udp_out = parent.create(udpoutDAT, 'udp_out')
-udp_out.par.netaddress = '192.168.1.100'
+udp_out = base.create(udpoutDAT, 'udp_out')
+udp_out.par.address = '192.168.1.100'
 udp_out.par.port = 5000
 
 # Send data
 udp_out.send('message')
-udp_out.send(bytes([0x01, 0x02, 0x03]))
+udp_out.sendBytes(0x01, 0x02, 0x03)
 ```
 
-### UDP CHOPs
+A UDP In DAT's callback is `onReceive(dat, rowIndex, message, bytes, peer)`.
 
-For continuous numeric data:
-- `udpinCHOP` — Receive channels
-- `udpoutCHOP` — Send channels
+There are no UDP CHOPs: for numbers, use OSC (`oscinCHOP`, `oscoutCHOP`), or a UDP DAT with a DAT to CHOP.
 
 ---
 
@@ -259,13 +261,13 @@ Two-way communication with web applications.
 ### WebSocket DAT
 
 ```python
-ws = parent.create(websocketDAT, 'websocket')
+ws = base.create(websocketDAT, 'websocket')
 ws.par.netaddress = 'ws://localhost:8080'
 ws.par.port = 8080
 ws.par.active = True
 
 # Send message
-ws.send('{"action": "update", "value": 42}')
+ws.sendText('{"action": "update", "value": 42}')
 ```
 
 **Key parameters:**
@@ -278,9 +280,15 @@ ws.send('{"action": "update", "value": 42}')
 ### Callbacks
 
 ```python
-def onReceive(dat, rowIndex, message, bytes):
-    data = json.loads(message)
-    # Handle incoming message
+def onConnect(dat):
+    return
+
+def onReceiveText(dat, rowIndex, message):
+    data = json.loads(message)   # import json at the top of the callbacks DAT
+    return
+
+def onReceiveBinary(dat, contents):
+    return
 ```
 
 ---
@@ -292,7 +300,7 @@ Video and audio streaming over IP. High quality, low latency.
 ### NDI In TOP
 
 ```python
-ndi_in = parent.create(ndiinTOP, 'ndi_in')
+ndi_in = base.create(ndiinTOP, 'ndi_in')
 ndi_in.par.name = 'MACHINE (Source)'  # source name from menu
 ndi_in.par.bandwidth = 'high'
 ndi_in.par.active = True
@@ -308,14 +316,14 @@ ndi_in.par.active = True
 ### NDI Out TOP
 
 ```python
-ndi_out = parent.create(ndioutTOP, 'ndi_out')
+ndi_out = base.create(ndioutTOP, 'ndi_out')
 ndi_out.par.name = 'TouchDesigner Output'
 ndi_out.par.active = True
 ```
 
 ### NDI Audio
 
-Attach `audioNDICHOP` to `ndiinTOP` to extract audio.
+Attach `audiondiCHOP` to `ndiinTOP` to extract audio.
 
 ---
 
@@ -356,13 +364,10 @@ netstat -ano | findstr :7000
 ## Complete Operator List
 
 ### CHOPs
-`oscInCHOP`, `oscOutCHOP`, `midiinCHOP`, `midioutCHOP`, `midiinmapCHOP`, `dmxinCHOP`, `dmxoutCHOP`, `udpinCHOP`, `udpoutCHOP`, `tcpipCHOP`, `serialCHOP`, `pipeinCHOP`, `pipeoutCHOP`, `sharedmeminCHOP`, `sharedmemoutCHOP`
+`oscinCHOP`, `oscoutCHOP`, `midiinCHOP`, `midioutCHOP`, `midiinmapCHOP`, `dmxinCHOP`, `dmxoutCHOP`, `serialCHOP`, `pipeinCHOP`, `pipeoutCHOP`, `sharedmeminCHOP`, `sharedmemoutCHOP`, `touchinCHOP`, `touchoutCHOP`, `ltcinCHOP`, `ltcoutCHOP`
 
 ### DATs
-`oscInDAT`, `oscOutDAT`, `midiinDAT`, `midievtDAT`, `serialDAT`, `udpinDAT`, `udpoutDAT`, `tcpipDAT`, `websocketDAT`, `webDAT`, `webrtcDAT`, `mqttclientDAT`, `artnetDAT`
+`oscinDAT`, `oscoutDAT`, `midiinDAT`, `midieventDAT`, `serialDAT`, `udpinDAT`, `udpoutDAT`, `udtinDAT`, `udtoutDAT`, `tcpipDAT`, `websocketDAT`, `webDAT`, `webclientDAT`, `webserverDAT`, `webrtcDAT`, `socketioDAT`, `mqttclientDAT`, `artnetDAT`, `dmxmapDAT`, `tuioinDAT`, `ndiDAT`
 
 ### TOPs
-`ndiinTOP`, `ndioutTOP`, `syphonSpoutInTOP`
-
-### COMPs
-`videostreamInCOMP`, `videostreamOutCOMP`, `syphonSpoutCOMP`
+`ndiinTOP`, `ndioutTOP`, `syphonspoutinTOP`, `syphonspoutoutTOP`, `videostreaminTOP`, `videostreamoutTOP`, `sharedmeminTOP`, `sharedmemoutTOP`, `touchinTOP`, `touchoutTOP`

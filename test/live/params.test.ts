@@ -138,8 +138,9 @@ describe("live: parameters, DATs and performance", { skip }, () => {
     assert.equal(typeof r.fps_target, "number");
     assert.ok(r.operators > 0);
     assert.ok(r.slowest.length <= 5);
-    const costs = r.slowest.map((s: any) => s.cpu_ms + s.gpu_ms);
-    assert.deepEqual(costs, [...costs].sort((a: number, b: number) => b - a));
+    // Sorted on exact times; the reply rounds each to 0.001 ms, so allow that much out of order
+    const costs: number[] = r.slowest.map((s: any) => s.cpu_ms + s.gpu_ms);
+    costs.slice(1).forEach((c, i) => assert.ok(c <= costs[i] + 0.002, `slowest isn't slowest first: ${costs}`));
   });
 
   test("td_help live lists a class's members from the running TouchDesigner", async () => {

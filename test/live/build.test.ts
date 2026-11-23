@@ -93,6 +93,15 @@ describe("live: td_build and td_arrange", { skip }, () => {
     assert.equal(await td.eval<number>(`len(op('${net}').children)`), 0, "two undos take back both builds");
   });
 
+  test("a Button COMP keeps the name it was given, so a re-run updates it", async () => {
+    const net = await fresh("b11");
+    const first = await call("td_build", { parent: net, ops: [{ name: "play", type: "buttonCOMP" }] });
+    assert.deepEqual(first.created, ["play"]);
+    const again = await call("td_build", { parent: net, ops: [{ name: "play", type: "buttonCOMP" }] });
+    assert.deepEqual(again.updated, ["play"]);
+    assert.deepEqual(await td.eval(`[c.name for c in op('${net}').children if c.OPType == 'buttonCOMP']`), ["play"]);
+  });
+
   test("td_build checks everything first and changes nothing when something is wrong", async () => {
     const net = await fresh("b2");
     for (const [ops, pattern] of [

@@ -43257,7 +43257,18 @@ function fail(message) {
 
 // src/server.ts
 var DEFAULT_REFERENCE_DIR = resolve2(dirname(fileURLToPath(import.meta.url)), "..", "reference");
-var VALID_TOPICS = ["operators", "rendering", "glsl", "patterns", "pops", "networking", "audio"];
+var VALID_TOPICS = [
+  "operators",
+  "rendering",
+  "glsl",
+  "patterns",
+  "pops",
+  "networking",
+  "audio",
+  "chops",
+  "python",
+  "ui"
+];
 var VERSION = true ? "1.2.1" : "dev";
 var INSTRUCTIONS = `Tools for the running TouchDesigner (TD). td_guide has workflows and reference; td_help has the official page for an operator or class.
 Traps:
@@ -43516,7 +43527,7 @@ function createServer(client, options = {}) {
     {
       title: "TD Guide",
       description: "TouchDesigner workflows and reference; no topic gives the main guide.",
-      inputSchema: { topic: external_exports.enum(VALID_TOPICS).optional().describe("Omit for the main guide") },
+      inputSchema: { topic: external_exports.enum(VALID_TOPICS).optional() },
       annotations: READS
     },
     async ({ topic }) => {

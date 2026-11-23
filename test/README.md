@@ -41,7 +41,7 @@ They run the built server (`dist/index.js`) against a TouchDesigner that loads t
 
 Your main TouchDesigner can't pass these checks.
 
-Tests build inside `/mcp_test`, which is recreated empty at the start and removed at the end. Setup and checks go through raw HTTP (`lib/td.ts`), never through the tool under test.
+Tests build inside `/mcp_test` (`guides.test.ts` in `/guide_test`), recreated empty at the start and removed at the end. Setup and checks send `undo: false`, so they stay out of TD's undo history. Setup and checks go through raw HTTP (`lib/td.ts`), never through the tool under test.
 
 `probes.ts` answers design questions about TouchDesigner, such as undo blocks, script errors and GLSL compile logs. Run `ACRO_TD_LIVE=1 node test/live/probes.ts`; results are kept in `live/PROBES.md`.
 

@@ -15,7 +15,9 @@ import { ok, text, fail, image } from "./reply.ts";
 /** reference/ next to src/ or dist/, whichever this file was loaded from. */
 export const DEFAULT_REFERENCE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "reference");
 
-export const VALID_TOPICS = ["operators", "rendering", "glsl", "patterns", "pops", "networking", "audio"] as const;
+export const VALID_TOPICS = [
+  "operators", "rendering", "glsl", "patterns", "pops", "networking", "audio", "chops", "python", "ui",
+] as const;
 
 // AcroMCP-VERSION.json's version, put in by build.mjs; "dev" when running from src/
 declare const __ACRO_MCP_VERSION__: string | undefined;
@@ -322,7 +324,7 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
       title: "TD Guide",
       description:
         "TouchDesigner workflows and reference; no topic gives the main guide.",
-      inputSchema: { topic: z.enum(VALID_TOPICS).optional().describe("Omit for the main guide") },
+      inputSchema: { topic: z.enum(VALID_TOPICS).optional() },
       annotations: READS,
     },
     async ({ topic }) => {

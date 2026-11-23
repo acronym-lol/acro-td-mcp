@@ -20,20 +20,23 @@ class FollowSkipped(unittest.TestCase):
             self.assertFalse(core.follow_skipped(path, '/AcroMCP'), path)
 
 
-class ScanNew(unittest.TestCase):
-    def test_finds_ids_above_high_across_gaps(self):
-        made = {101: 'a', 102: 'b', 140: 'c'}  # 103-139 made and destroyed
-        found, high = core.scan_new(made.get, 100, max_gap=64)
-        self.assertEqual(found, ['a', 'b', 'c'])
-        self.assertEqual(high, 140)
+class Obj:
+    def __init__(self, id_):
+        self.id = id_
 
-    def test_nothing_new_keeps_high(self):
-        found, high = core.scan_new({}.get, 500, max_gap=8)
-        self.assertEqual((found, high), ([], 500))
 
-    def test_ignores_ids_at_or_below_high(self):
-        found, _ = core.scan_new({5: 'old', 6: 'new'}.get, 5, max_gap=4)
-        self.assertEqual(found, ['new'])
+class MadeSince(unittest.TestCase):
+    def test_finds_everything_above_the_base_across_any_gap(self):
+        # 103 to 58,159 made and destroyed outside any write: a gap no id walk gets past
+        objs = [Obj(5), Obj(100), Obj(58161), Obj(101), Obj(58160)]
+        base = core.highest_id([Obj(5), Obj(100)])
+        self.assertEqual([o.id for o in core.made_since(objs, base)], [101, 58160, 58161])
+
+    def test_nothing_new(self):
+        self.assertEqual(core.made_since([Obj(1), Obj(2)], 2), [])
+
+    def test_highest_id_of_nothing_is_zero(self):
+        self.assertEqual(core.highest_id([]), 0)
 
 
 class FollowGroup(unittest.TestCase):

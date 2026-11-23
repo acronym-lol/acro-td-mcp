@@ -510,7 +510,6 @@
         "type": "object",
         "properties": {
           "topic": {
-            "description": "Omit for the main guide",
             "type": "string",
             "enum": [
               "operators",
@@ -519,7 +518,10 @@
               "patterns",
               "pops",
               "networking",
-              "audio"
+              "audio",
+              "chops",
+              "python",
+              "ui"
             ]
           }
         },

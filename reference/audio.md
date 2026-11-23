@@ -2,13 +2,15 @@
 
 A practical reference for audio in TouchDesigner. Covers input/output, analysis, synthesis, filtering, dynamics, and spatial audio.
 
+Snippets assume `base` is the COMP you're building in, e.g. `base = op('/project1')`.
+
 ---
 
 ## Audio Quick Reference
 
 | Category | Operators | Purpose |
 |----------|-----------|---------|
-| **Input** | `audiofileinCHOP`, `audiodeviceinCHOP`, `audiomovie CHOP` | Load audio from files or capture live |
+| **Input** | `audiofileinCHOP`, `audiodeviceinCHOP`, `audiomovieCHOP` | Load audio from files or capture live |
 | **Output** | `audiodeviceoutCHOP`, `audiofileoutCHOP` | Play to speakers or save to file |
 | **Analysis** | `audiospectrumCHOP`, `analyzeCHOP`, `beatCHOP` | FFT, levels, beat detection |
 | **Synthesis** | `audiooscillatorCHOP` | Generate tones, noise, waveforms |
@@ -26,7 +28,7 @@ A practical reference for audio in TouchDesigner. Covers input/output, analysis,
 Play audio from disk or URLs. Supports `.mp3`, `.wav`, `.aif`, `.aiff`, `.au`.
 
 ```python
-audio_file = parent.create(audiofileinCHOP, 'audio_file')
+audio_file = base.create(audiofileinCHOP, 'audio_file')
 audio_file.par.file = 'audio/music.mp3'
 audio_file.par.play = True
 audio_file.par.playmode = 'sequential'  # or 'locked', 'specify'
@@ -49,7 +51,7 @@ audio_file.par.repeat = True
 Capture live audio from microphones, line-in, or other audio devices.
 
 ```python
-audio_in = parent.create(audiodeviceinCHOP, 'audio_in')
+audio_in = base.create(audiodeviceinCHOP, 'audio_in')
 audio_in.par.active = True
 audio_in.par.driver = 'default'       # or 'asio' for low latency
 audio_in.par.device = 'default'
@@ -77,7 +79,7 @@ audio_in.par.bufferlength = 0.05      # seconds, affects latency
 Output audio to speakers or audio interfaces.
 
 ```python
-audio_out = parent.create(audiodeviceoutCHOP, 'audio_out')
+audio_out = base.create(audiodeviceoutCHOP, 'audio_out')
 audio_out.par.active = True
 audio_out.par.driver = 'default'
 audio_out.par.device = 'default'
@@ -111,7 +113,7 @@ audio_out.par.cookalways = True       # essential for continuous output
 Calculate FFT frequency spectrum for visualization or analysis.
 
 ```python
-spectrum = parent.create(audiospectrumCHOP, 'spectrum')
+spectrum = base.create(audiospectrumCHOP, 'spectrum')
 spectrum.par.mode = 'visual'          # or 'timetoraw' for processing
 spectrum.par.fftsize = 2048           # 512, 1024, 2048, 4096, 8192
 spectrum.par.frequencylog = 1         # logarithmic (better for human hearing)
@@ -133,7 +135,7 @@ spectrum.par.highfreqboost = 1        # boost high frequencies for display
 Extract single values from audio: max, min, average, RMS, peaks.
 
 ```python
-analyze = parent.create(analyzeCHOP, 'analyze')
+analyze = base.create(analyzeCHOP, 'analyze')
 analyze.par.function = 'rmspower'     # good for audio level meters
 ```
 
@@ -152,7 +154,7 @@ analyze.par.function = 'rmspower'     # good for audio level meters
 Generate ramps, pulses, and counters synced to BPM.
 
 ```python
-beat = parent.create(beatCHOP, 'beat')
+beat = base.create(beatCHOP, 'beat')
 beat.par.period = 4                   # beats per cycle
 beat.par.playmode = 'local'           # independent of timeline
 # Output channels
@@ -184,7 +186,7 @@ op('/local/time').tempo = 140
 Generate waveforms for synthesis or modulation.
 
 ```python
-osc = parent.create(audiooscillatorCHOP, 'osc')
+osc = base.create(audiooscillatorCHOP, 'osc')
 osc.par.wavetype = 'sin'              # sin, tri, ramp, square, pulse, whitenoise
 osc.par.frequency = 440               # Hz (A4)
 osc.par.amp = 0.5                     # amplitude
@@ -216,7 +218,7 @@ osc.par.rate = 44100                  # sample rate
 Remove frequencies with low/high/band pass filters.
 
 ```python
-filt = parent.create(audiofilterCHOP, 'filter')
+filt = base.create(audiofilterCHOP, 'filter')
 filt.par.filter = 'lowpass'           # lowpass, highpass, bandpass, bandreject
 filt.par.units = 'frequency'          # or 'logarithmic'
 filt.par.cutofffrequency = 1000       # Hz
@@ -237,7 +239,7 @@ filt.par.rolloff = 12                 # dB per octave (12 or 24)
 Parametric equalizer with 3 bands.
 
 ```python
-eq = parent.create(audioparaeqCHOP, 'eq')
+eq = base.create(audioparaeqCHOP, 'eq')
 eq.par.enableeq1 = True
 eq.par.boost1 = 6                     # dB boost (negative to cut)
 eq.par.frequencyhz1 = 100             # center frequency
@@ -261,7 +263,7 @@ eq.par.bandwidth1 = 2                 # octaves
 Compression and limiting for dynamic range control.
 
 ```python
-dynamics = parent.create(audiodynamicsCHOP, 'dynamics')
+dynamics = base.create(audiodynamicsCHOP, 'dynamics')
 # Compressor
 dynamics.par.enablecompressor = True
 dynamics.par.thresholdcompressor = -20    # dB
@@ -297,10 +299,10 @@ dynamics.par.thresholdlimiter = 0         # dB (0 = max digital level)
 3D spatial audio using Steam Audio SDK.
 
 ```python
-spatial = parent.create(audiorenderCHOP, 'spatial')
+spatial = base.create(audiorenderCHOP, 'spatial')
 spatial.par.active = True
 spatial.par.listenerobject = op('/project/camera1')
-spatial.par.sourceobject = op('/project/sound_source')
+spatial.par.source0object = op('/project/sound_source')   # sources are a sequence: source0, source1...
 spatial.par.outputformat = 'Binaural'     # for headphones
 spatial.par.attenuation = True
 ```
@@ -313,7 +315,7 @@ spatial.par.attenuation = True
 | `quadraphonic` | 4 | 4-speaker surround |
 | `fiveone` | 6 | 5.1 surround |
 | `sevenone` | 8 | 7.1 surround |
-| `ambix` | 16 | 3rd order Ambisonics |
+| `ambisonics` | 16 | 3rd order Ambisonics (SN3D) |
 | `custom` | varies | Custom speaker layout via mapping table |
 
 **Requirements:**
@@ -329,11 +331,11 @@ spatial.par.attenuation = True
 
 ```python
 # File playback to speakers
-audio_file = parent.create(audiofileinCHOP, 'audio_file')
+audio_file = base.create(audiofileinCHOP, 'audio_file')
 audio_file.par.file = 'music.mp3'
 audio_file.par.play = True
 
-audio_out = parent.create(audiodeviceoutCHOP, 'audio_out')
+audio_out = base.create(audiodeviceoutCHOP, 'audio_out')
 audio_out.par.active = True
 audio_out.par.cookalways = True
 audio_out.inputConnectors[0].connect(audio_file)
@@ -343,15 +345,15 @@ audio_out.inputConnectors[0].connect(audio_file)
 
 ```python
 # Get audio levels for visual reactivity
-spectrum = parent.create(audiospectrumCHOP, 'spectrum')
+spectrum = base.create(audiospectrumCHOP, 'spectrum')
 spectrum.par.fftsize = 1024
 
 # Extract specific frequency bands
-analyze_low = parent.create(analyzeCHOP, 'analyze_low')
+analyze_low = base.create(analyzeCHOP, 'analyze_low')
 analyze_low.par.function = 'rmspower'
 # Use Math CHOP to select low frequency samples
 
-analyze_high = parent.create(analyzeCHOP, 'analyze_high')
+analyze_high = base.create(analyzeCHOP, 'analyze_high')
 analyze_high.par.function = 'rmspower'
 # Use Math CHOP to select high frequency samples
 ```
@@ -360,10 +362,10 @@ analyze_high.par.function = 'rmspower'
 
 ```python
 # Combine audio sources with Math CHOP
-merge = parent.create(mergeCHOP, 'merge')
+merge = base.create(mergeCHOP, 'merge')
 # Connect multiple audio sources
 
-math = parent.create(mathCHOP, 'mixer')
+math = base.create(mathCHOP, 'mixer')
 math.par.gain = 0.5  # reduce combined volume
 math.inputConnectors[0].connect(merge)
 ```
@@ -372,7 +374,7 @@ math.inputConnectors[0].connect(merge)
 
 ```python
 # Duck background music when voice is present
-dynamics = parent.create(audiodynamicsCHOP, 'duck')
+dynamics = base.create(audiodynamicsCHOP, 'duck')
 dynamics.par.enablecompressor = True
 dynamics.par.thresholdcompressor = -20
 dynamics.par.ratiocompressor = 0.8
@@ -418,7 +420,7 @@ Audio CHOPs use "time slicing" - they output only the samples generated since th
 
 ## Complete Audio CHOP List
 
-**Input:** `audiofileinCHOP`, `audiodeviceinCHOP`, `audiomovie CHOP`, `audiostreaminCHOP`
+**Input:** `audiofileinCHOP`, `audiodeviceinCHOP`, `audiomovieCHOP`, `audiostreaminCHOP`
 
 **Output:** `audiodeviceoutCHOP`, `audiofileoutCHOP`, `audiostreamoutCHOP`
 

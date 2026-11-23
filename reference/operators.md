@@ -1,75 +1,90 @@
 # TouchDesigner Operator Reference
 
-A practical reference for working with TouchDesigner operators programmatically. Covers all operator families, conversion patterns, and the complete list of operator types available for `create()` calls.
+A practical reference for working with TouchDesigner operators programmatically: the families, the defaults that
+catch people out, converting between families, and every operator type available to `create()`.
 
 ---
 
 ## Operator Family Overview
 
-TouchDesigner organizes all operators into seven families. Each family processes a different data type and uses a consistent suffix.
+TouchDesigner organizes all operators into seven families. Each family processes a different data type, and every
+type name ends with its family.
 
 | Family | Suffix | Data Type | Common Uses |
 |--------|--------|-----------|-------------|
 | **TOP** | `TOP` | Textures, images, video | Compositing, image processing, video playback, render output, GPU compute |
 | **CHOP** | `CHOP` | Channels (arrays of samples) | Motion data, audio, animation curves, sensor input, control signals |
 | **SOP** | `SOP` | 3D surface geometry | Modeling, procedural geometry, point clouds, mesh manipulation |
-| **DAT** | `DAT` | Text, tables, scripts | Data storage, scripting, network I/O, serial communication, SQL |
-| **COMP** | `COMP` | Components (containers) | UI panels, 3D scenes, replicators, encapsulation, custom components |
-| **MAT** | `MAT` | Materials and shaders | Surface appearance, GLSL shaders, PBR rendering, lighting models |
-| **POP** | `POP` | GPU 3D point data | GPU particles, point clouds, real-time geometry animation (new in 2025) |
+| **POP** | `POP` | GPU 3D point data | GPU particles, point clouds, real-time geometry (new in 2025) |
+| **DAT** | `DAT` | Text, tables, scripts | Data storage, scripting, network I/O, serial communication |
+| **COMP** | `COMP` | Components (containers) | UI panels, 3D objects, replicators, custom components |
+| **MAT** | `MAT` | Materials and shaders | Surface appearance, GLSL shaders, PBR rendering |
+
+**Type names are lower case before the family:** `choptoDAT`, `dattoCHOP`, `toptoCHOP`, `moviefileinTOP`,
+`audiospectrumCHOP`. `td_op` with `type` says whether a name exists and suggests the closest ones.
 
 ### Signal Flow
 
-Operators connect left-to-right within the same family. Cross-family data flow requires explicit conversion operators (see [Data Conversion](#data-conversion-between-families)).
+Operators wire left to right within one family. Data crosses families through conversion operators, which take the
+source in a parameter rather than a wire (see [Data Conversion](#data-conversion-between-families)).
+
+---
+
+## Defaults That Bite
+
+Defaults that make a fresh operator do something other than what you'd guess. All checked on TouchDesigner
+2025.32820.
+
+| Operator | Default | What it means |
+|----------|---------|---------------|
+| Composite TOP | `operand` is `multiply` | Set it; with `over`, input 0 goes on top |
+| Constant TOP | opaque white (`colorr/g/b` and `alpha` 1) | Set the colour you want |
+| Any TOP | 8-bit formats such as `rgba8fixed` | Values clamp to 0..1; use `rgba16float` or `rgba32float` for data |
+| GLSL TOP | `premultrgbbyalpha` on | Colors page uniforms are multiplied by their alpha; send data on the Vectors page |
+| GLSL TOP | uniforms come only from the Vectors/Colors pages | An unassigned uniform reads 0 (see `td_guide` topic `glsl`) |
+| Geometry COMP | contains `torus1`, a Torus POP with render and display on | It renders with your geometry until you turn its flags off |
+| Camera COMP | at 0,0,0 | Move it back (`tz` 5) to see what's at the origin |
+| PBR MAT | `metallic` 1 | Looks dark without an Environment Light COMP; set 0 for non-metals |
+| Timer CHOP | waits for a `start` pulse; `cycle` off | Runs once. With `cycle` on, `cyclelimit` is on and `maxcycles` 4, so it stops after 4 |
+| Logic CHOP | `convert` `gt`, `ge`, `lt`, `le` | These ignore `boundmin`/`boundmax`; only `bound` uses them |
+| Parameter CHOP | `builtin` off | Reads custom parameters only; turn `builtin` on for `tx` and the like |
+| Lag CHOP | `lag1`, `lag2` | Two values: lagging up and lagging down |
+| Null CHOP | `cooktype` `auto` | Options are `auto`, `always`, `selective`; there's no manual, and the Null TOP has none |
+| Particle POP | `maxparticles` 1000 | Births stop at the cap: keep it at least birth rate x life |
+| Force Radial POP | `globforcemult` 0 | Its Global Force (gravity) does nothing until this is above 0 |
+| Math Mix POP | Combine block `comb0oper` `none` | Does nothing until you choose an operation |
+| Text COMP | `type` `string` | `wordwrap` only wraps with `type` set to `multiline` |
+| Button and Slider COMPs | a name not ending in a digit gets a `1` | `create(buttonCOMP, 'play')` makes `play1` |
+| CHOP, DAT, OP and Parameter Execute DATs | nothing to watch | Set `chop`, `dat` or `op` (plus `pars`) or they never fire |
+| Execute DAT | every callback toggle off | Turn on `framestart`, `start` and so on |
 
 ---
 
 ## SOPs vs POPs (GPU 3D)
 
-### Legacy Particle SOP
-
-TouchDesigner includes a Particle SOP (`particleSOP`) for CPU-based particle simulation. This operator still works but is limited to thousands of particles due to CPU constraints.
-
-### Modern POPs (TouchDesigner 2025+)
-
-**POPs (Point Operators)** are the seventh operator family, introduced in TouchDesigner 2025. They are GPU-accelerated operators for 3D data manipulation—points, particles, point clouds, and geometry.
-
-**Key differences from SOPs:**
+**POPs (Point Operators)** are the newest family, added in TouchDesigner 2025: GPU-accelerated points, particles,
+point clouds and geometry. SOPs run on the CPU.
 
 | Aspect | SOPs | POPs |
 |--------|------|------|
 | Processing | CPU | GPU |
 | Point count | Thousands | Millions+ |
-| Data storage | Point arrays | Texture buffers |
+| Data storage | Point arrays | GPU buffers |
 | Real-time animation | Limited | Excellent |
 
-**When to use POPs:**
-- Real-time particle simulation
-- Point cloud manipulation (Kinect, ZED, LiDAR)
-- Performance-critical applications
-- Generally preferred for most 3D work
+**When to use POPs:** real-time particles, point clouds (Kinect, ZED, LiDAR), most new 3D work.
 
-**When to use SOPs:**
-- Traditional modeling operations not yet in POPs (Boolean, Bridge, Extrude)
-- Legacy project compatibility
-- Specific SOP-only features you need
+**When to use SOPs:** modeling operations POPs don't have yet (Boolean, Bridge), older projects.
 
-For comprehensive POPs documentation, use `td_guide(topic="pops")`.
-
-### Data Conversion
-
-Convert between families:
-- `SOP to POP` — Bring SOP geometry into POPs
-- `TOP to POP` — Use texture data as point positions
-- Render POPs with instancing via Geometry COMP
+For POPs in depth, `td_guide(topic="pops")`.
 
 ---
 
 ## Universal Operators
 
-These four operators exist in every family. They handle routing and organization rather than data transformation.
+### null: Passthrough and Breakpoint
 
-### null -- Passthrough and Breakpoint
+Every family has one.
 
 ```python
 n = base.create(nullSOP, 'null_geo')
@@ -78,470 +93,272 @@ n = base.create(nullCHOP, 'null_chan')
 n = base.create(nullDAT, 'null_data')
 ```
 
-Use null operators as output endpoints, organizational breakpoints, or stable reference targets. When other operators reference a null, you can change everything upstream without breaking downstream connections.
+Use nulls as output endpoints and stable reference targets: change everything upstream without breaking whatever
+references the null.
 
-### select -- Reference from Elsewhere
+### select: Reference from Elsewhere
+
+Every family has one. It brings in an operator from anywhere without a wire.
 
 ```python
 s = base.create(selectSOP, 'select_geo')
-s.par.sop = op('/project/geometry/null_output')
+s.par.sops = op('/project/geometry/null_output')
 ```
 
-Select operators reference an operator from anywhere in the project without requiring a wire connection. Essential for cross-network data sharing.
+### switch: Choose an Input
 
-### switch -- Toggle Between Inputs
+TOP, CHOP, SOP, POP, DAT and MAT have one.
 
 ```python
 sw = base.create(switchTOP, 'switch_source')
 sw.par.index = 0  # selects first input
 ```
 
-Switch operators choose one of their inputs to pass through, based on an index value. Useful for A/B comparisons, state machines, and conditional routing.
+### merge: Combine Inputs
 
-### merge -- Combine Multiple Inputs
+CHOP, SOP, POP and DAT have one: CHOPs combine channels, SOPs and POPs concatenate geometry, DATs join tables. There
+is no Merge TOP: layer images with a Composite TOP (`compositeTOP`) and choose its `operand`.
 
 ```python
 m = base.create(mergeSOP, 'merge_all')
 ```
 
-Merge operators combine all inputs into a single output. For SOPs, this concatenates geometry. For CHOPs, this combines channels. For TOPs, this composites layers.
-
 ---
 
 ## Data Conversion Between Families
 
-### CHOP to DAT
-
-Convert channel data to a table of values.
+Conversion operators name their source in a parameter: you can't wire across families.
 
 ```python
-# chopToDAT -- writes CHOP channels as rows/columns in a DAT
-c2d = base.create(chopToDAT, 'chop_to_dat')
-c2d.inputConnectors[0].connect(chop_source)
+c2d = base.create(choptoDAT, 'chop_to_dat')     # one row per channel
+c2d.par.chop = chop_source
 
-# chopexecuteDAT -- fires a script callback when CHOP values change
-ce = base.create(chopexecuteDAT, 'chop_exec')
-```
+d2c = base.create(dattoCHOP, 'dat_to_chop')     # a table becomes channels
+d2c.par.dat = dat_source
 
-### DAT to CHOP
+t2c = base.create(toptoCHOP, 'top_to_chop')     # pixels become channels
+t2c.par.top = top_source
 
-Convert table data back into channels.
+c2t = base.create(choptoTOP, 'chop_to_top')     # one pixel per sample
+c2t.par.chop = chop_source
 
-```python
-d2c = base.create(datToCHOP, 'dat_to_chop')
-d2c.inputConnectors[0].connect(dat_source)
-```
+s2d = base.create(soptoDAT, 'sop_to_dat')       # points or primitives as rows
+s2d.par.sop = sop_source
 
-### TOP to CHOP
+s2c = base.create(soptoCHOP, 'sop_to_chop')     # point attributes as channels
+s2c.par.sop = sop_source
 
-Sample pixel data or texture values into channels.
-
-```python
-t2c = base.create(topToCHOP, 'top_to_chop')
-t2c.inputConnectors[0].connect(top_source)
-```
-
-### CHOP to TOP
-
-Convert channel data into a texture (one pixel per sample).
-
-```python
-c2t = base.create(chopToTOP, 'chop_to_top')
-c2t.inputConnectors[0].connect(chop_source)
-```
-
-### SOP to DAT
-
-Export geometry data (points, primitives, attributes) as table rows.
-
-```python
-s2d = base.create(sopToDAT, 'sop_to_dat')
-s2d.inputConnectors[0].connect(sop_source)
-```
-
-### DAT to SOP
-
-Build geometry from table data using a Script SOP.
-
-```python
-s = base.create(scriptSOP, 'dat_to_sop')
-# In the Script SOP's callback, read from a DAT and create points/primitives
-```
-
-### TOP to DAT (Pixel Data)
-
-Access individual pixel values via a Script TOP.
-
-```python
-st = base.create(scriptTOP, 'pixel_reader')
-# In the Script TOP's callback, use scriptOp.inputs[0].numpyArray()
-# to read pixel data and write results to a DAT
+ce = base.create(chopexecuteDAT, 'chop_exec')   # Python when CHOP values change
+ce.par.chop = chop_source                       # nothing fires until this is set
 ```
 
 ### Conversion Quick Reference
 
 | From | To | Operator |
 |------|----|----------|
-| CHOP | DAT | `chopToDAT` |
-| DAT | CHOP | `datToCHOP` |
-| TOP | CHOP | `topToCHOP` |
-| CHOP | TOP | `chopToTOP` |
-| SOP | DAT | `sopToDAT` |
-| SOP | CHOP | `sopToCHOP` |
-| DAT | SOP | `scriptSOP` (manual) |
-| TOP | DAT | `scriptTOP` (manual) |
+| CHOP | DAT | `choptoDAT` |
+| DAT | CHOP | `dattoCHOP` |
+| TOP | CHOP | `toptoCHOP` |
+| CHOP | TOP | `choptoTOP` |
+| SOP | DAT | `soptoDAT` |
+| SOP | CHOP | `soptoCHOP` |
+| DAT | SOP | `dattoSOP` |
+| CHOP | SOP | `choptoSOP` |
+| SOP, TOP, CHOP, DAT | POP | `soptoPOP`, `toptoPOP`, `choptoPOP`, `dattoPOP` |
+| POP | SOP, TOP, CHOP, DAT | `poptoSOP`, `poptoTOP`, `poptoCHOP`, `poptoDAT` |
+| TOP | Python | `top.numpyArray()` |
 
 ---
 
 ## Complete Operator Type Lists
 
-All operator types listed by their Python class names, as used with `base.create(typeName, 'opName')`. Grouped by category within each family.
+Every operator type in TouchDesigner 2025.32820, by the Python name `create()` takes. POPs are listed in
+`td_guide(topic="pops")`. A newer build may have more: `td_op` with `type` tells you whether a name exists.
 
-### SOPs (Geometry)
+### SOPs (Geometry): 115
 
-**Primitives and Shapes:**
-boxSOP, circleSOP, gridSOP, lineSOP, rectangleSOP, sphereSOP, torSOP, tubeSOP, superquadSOP, spiralSOP, curveSOP, cubeSOP
+**Primitives:** boxSOP, circleSOP, fontSOP, gridSOP, lineSOP, rectangleSOP, sphereSOP, superquadSOP, textSOP, torusSOP, tubeSOP
 
-**Text and Font:**
-fontSOP, textSOP
+**Procedural:** fractalSOP, isosurfaceSOP, lsystemSOP, metaballSOP, noiseSOP, sprinkleSOP
 
-**Procedural Generation:**
-fractalSOP, lSystemSOP, metaballSOP, isoSurfaceSOP, noiseSOP, sprinkleSOP
+**Modeling:** addSOP, alignSOP, attributeSOP, attributecreateSOP, basisSOP, blendSOP, booleanSOP, bridgeSOP, capSOP, carveSOP, clipSOP, convertSOP, copySOP, creepSOP, curveclaySOP, curvesectSOP, deleteSOP, divideSOP, extrudeSOP, facetSOP, filletSOP, fitSOP, groupSOP, holeSOP, joinSOP, latticeSOP, limitSOP, linethickSOP, lodSOP, magnetSOP, materialSOP, modelSOP, pointSOP, polyloftSOP, polypatchSOP, polyreduceSOP, polysplineSOP, polystitchSOP, primitiveSOP, profileSOP, projectSOP, railsSOP, raySOP, refineSOP, resampleSOP, revolveSOP, skinSOP, sortSOP, stitchSOP, subdivideSOP, surfsectSOP, sweepSOP, textureSOP, transformSOP, trimSOP, tristripSOP, twistSOP, vertexSOP, wireframeSOP
 
-**Modeling and Deformation:**
-addSOP, blendSOP, booleanSOP, bridgeSOP, capSOP, carveSOP, clipSOP, convertSOP, copySOP, creepSOP, crossSOP, curveclaySOP, deleteSOP, divideSOP, extrudeSOP, facetSOP, filletSOP, fitSOP, groupSOP, holeSOP, joinSOP, kinkSOP, latticeSOP, limitSOP, magnetSOP, modelSOP, pointSOP, polyloftSOP, polyPatchSOP, polyReduceSOP, polySplineSOP, polyStitchSOP, primitiveSOP, profileSOP, projectSOP, railsSOP, raySOP, refineSOP, resampleSOP, revolveSOP, skinSOP, sortSOP, stiffenSOP, stitchSOP, surgeSOP, surfsectSOP, sweepSOP, transformSOP, trimSOP, triSOP, twistSOP, vertexSOP, wireframeSOP
+**Deformation and skinning:** armSOP, bonegroupSOP, captureSOP, captureregionSOP, claySOP, deformSOP, inversecurveSOP, jointSOP, xdeformSOP
 
-**Dynamics and Simulation:**
-boneSOP, forceSOP, particleSOP, springSOP
+**Simulation:** forceSOP, particleSOP, springSOP
 
-**Tracking and Analysis:**
-blobTrackSOP, traceSOP
+**Data and conversion:** cacheSOP, choptoSOP, dattoSOP, poptoSOP, rasterSOP, sequenceblendSOP, shaderSOP, spriteSOP, traceSOP, trailSOP
 
-**Sequence and Blending:**
-sequenceBlendSOP
+**Files and devices:** alembicSOP, facetrackSOP, fileinSOP, kinectSOP, objectmergeSOP, oculusriftSOP, openvrSOP, zedSOP
 
-**Caching and Data Flow:**
-cacheSOP, channelSOP, trailSOP
+**Routing:** importselectSOP, inSOP, mergeSOP, nullSOP, outSOP, selectSOP, switchSOP
 
-**I/O and Networking:**
-datInSOP, inSOP, outSOP, objectMergeSOP, touchinSOP, touchoutSOP
+**Scripting:** cplusplusSOP, scriptSOP
 
-**Routing:**
-mergeSOP, nullSOP, selectSOP, switchSOP
 
-**Scripting:**
-scriptSOP, cplusplusSOP
+### TOPs (Textures and Images): 148
 
-**Utility:**
-armSOP, careSOP, examineSOP, unpackSOP
+**Generate:** circleTOP, constantTOP, noiseTOP, rampTOP, rectangleTOP, svgTOP, textTOP, webrenderTOP
 
-### TOPs (Textures and Images)
+**Composite:** addTOP, compositeTOP, crossTOP, differenceTOP, insideTOP, layermixTOP, matteTOP, multiplyTOP, outsideTOP, overTOP, screenTOP, subtractTOP, underTOP
 
-**Generation:**
-constantTOP, noiseTOP, rampTOP, rectangleTOP, circleTOP, spiralTOP, textTOP, curveTOP
+**Colour:** channelmixTOP, chromakeyTOP, functionTOP, hsvadjustTOP, hsvtorgbTOP, levelTOP, limitTOP, lookupTOP, lumalevelTOP, mathTOP, monochromeTOP, opencolorioTOP, reorderTOP, rgbkeyTOP, rgbtohsvTOP, thresholdTOP, tonemapTOP
 
-**Compositing and Layering:**
-compositeTOP, overTOP, underTOP, insideTOP, insideAlphaTOP, matteTOP, addTOP, differenceTOP, slapcompTOP, weightTOP
+**Filter and transform:** antialiasTOP, bloomTOP, blurTOP, convolveTOP, cornerpinTOP, cropTOP, displaceTOP, edgeTOP, embossTOP, fitTOP, flipTOP, layoutTOP, lensdistortTOP, lumablurTOP, mirrorTOP, normalmapTOP, opticalflowTOP, packTOP, projectionTOP, remapTOP, resolutionTOP, slopeTOP, spectrumTOP, tileTOP, transformTOP
 
-**Color and Adjustment:**
-hsvadjustTOP, channelMixTOP, chromakeyTOP, levelTOP, lookupTOP, monochromeTOP, rgbkeyTOP, thresholdTOP, functionTOP, remapTOP
+**3D and rendering:** cubemapTOP, depthTOP, pointtransformTOP, prefiltermapTOP, renderTOP, renderpassTOP, renderselectTOP, rendersimpleTOP, ssaoTOP, texture3dTOP
 
-**Filtering and Effects:**
-antiAliasTOP, blurTOP, bloomTOP, convolveTOP, cropTOP, depthTOP, displaceTOP, edgeTOP, embossTOP, fitTOP, flipTOP, glareTOP, lensdistortTOP, lumablurTOP, mirrorTOP, normalMapTOP, occlusionTOP, projectionTOP, scaleTOP, sharpenTOP, ssaoTOP, tileTOP, transformTOP, trimTOP, cornerpinTOP
+**GPU code:** cplusplusTOP, glslTOP, glslmultiTOP, scriptTOP
 
-**Rendering:**
-renderTOP, renderPickTOP
+**Feedback and caching:** cacheTOP, cacheselectTOP, feedbackTOP, timemachineTOP
 
-**Layout and Composition:**
-layoutTOP, packTOP, reorderTOP, resolutionTOP
+**Analysis:** analyzeTOP, blobtrackTOP
 
-**Video and Media Input:**
-moviefileinTOP, videodevinTOP, videostreaminTOP, directxinTOP, kinectTOP, kinectazureTOP, kinectazureselectionTOP, leapMotionTOP, ndiinTOP, photoshopinTOP, pointFileInTOP, screenGrabTOP, syphonSpoutInTOP, touchinTOP, webRTCTOP, zedTOP
+**Conversion:** choptoTOP, pointfileinTOP, pointfileselectTOP, poptoTOP
 
-**Video and Media Output:**
-moviefileoutTOP, videodevoutTOP, videostreamoutTOP, directxoutTOP, ndioutTOP, touchoutTOP
+**Files and media:** moviefileinTOP, moviefileoutTOP, photoshopinTOP, substanceTOP, substanceselectTOP
 
-**Caching and Feedback:**
-cacheTOP, cacheselectTOP, feedbackTOP, timemachineTOP
+**Video in and out:** directdisplayoutTOP, directxinTOP, directxoutTOP, engineoutTOP, ndiinTOP, ndioutTOP, notchTOP, renderstreaminTOP, renderstreamoutTOP, screengrabTOP, sharedmeminTOP, sharedmemoutTOP, st2110inTOP, st2110outTOP, syphonspoutinTOP, syphonspoutoutTOP, touchinTOP, touchoutTOP, videodeviceinTOP, videodeviceoutTOP, videostreaminTOP, videostreamoutTOP
 
-**GPU and Compute:**
-glslTOP, glslmultiTOP, opencvTOP, nvflowTOP, scriptTOP, cplusplusTOP
+**Cameras, sensors and VR:** kinectTOP, kinectazureTOP, kinectazureselectTOP, leapmotionTOP, mosysTOP, ncamTOP, oakselectTOP, oculusriftTOP, openvrTOP, orbbecTOP, orbbecselectTOP, ousterTOP, ousterselectTOP, realsenseTOP, sickTOP, stypeTOP, zedTOP, zedselectTOP
 
-**Substance:**
-substanceTOP, substanceselectTOP
+**Projection mapping:** mpcdiTOP, scalabledisplayTOP, viosoTOP
 
-**Texture Utilities:**
-cubemapTOP, prefiltermapTOP, sparseTextureTOP, textureSamplerTOP
+**NVIDIA:** nvidiabackgroundTOP, nvidiadenoiseTOP, nvidiaflexTOP, nvidiaflowTOP, nvidiartxvideoTOP, nvidiaupscalerTOP
 
-**VR:**
-openvrTOP
+**Routing:** importselectTOP, inTOP, nullTOP, opviewerTOP, outTOP, selectTOP, switchTOP
 
-**Data Conversion:**
-crossTOP, analyzeTOP, blobTrackTOP, chopToTOP, sopToTOP, topToCHOP
 
-**Routing:**
-inTOP, outTOP, nullTOP, selectTOP, switchTOP
+### CHOPs (Channels): 184
 
-### CHOPs (Channels)
+**Generate:** constantCHOP, legacyoscillatorCHOP, lfoCHOP, noiseCHOP, patternCHOP, pulseCHOP, scurveCHOP, waveCHOP
 
-**Audio Input:**
-audiodeviceinCHOP, audiofileinCHOP, audiostreaminCHOP, audiordinCHOP, audiondinCHOP
+**Time:** abletonlinkCHOP, beatCHOP, clockCHOP, countCHOP, keyframeCHOP, sequencerCHOP, speedCHOP, timecodeCHOP, timelineCHOP, timerCHOP
 
-**Audio Output:**
-audiodeviceoutCHOP, audiofileoutCHOP, audiostreamoutCHOP, audiodoutCHOP, audiondoutCHOP
+**Math and logic:** angleCHOP, expressionCHOP, functionCHOP, inversecurveCHOP, inversekinCHOP, limitCHOP, logicCHOP, mathCHOP, transformCHOP, transformxyzCHOP
 
-**Audio Processing:**
-audiobandequalizerCHOP, audiomixerCHOP, audiooscillatorCHOP, audioparaeqCHOP, audioplayCHOP, audiorenderCHOP, audiospectCHOP
+**Filter and smooth:** bandeqCHOP, envelopeCHOP, filterCHOP, lagCHOP, parametriceqCHOP, passfilterCHOP, slopeCHOP, springCHOP, triggerCHOP
 
-**Generation and Pattern:**
-constantCHOP, noiseCHOP, patternCHOP, waveCHOP
+**Channel editing:** analyzeCHOP, attributeCHOP, blendCHOP, clipCHOP, clipblender67CHOP, clipblenderCHOP, clipblenderosCHOP, compositeCHOP, copyCHOP, crossCHOP, cycleCHOP, delayCHOP, deleteCHOP, eventCHOP, extendCHOP, fanCHOP, feedbackCHOP, holdCHOP, interpolateCHOP, joinCHOP, lookupCHOP, mergeCHOP, overrideCHOP, recordCHOP, renameCHOP, reorderCHOP, replaceCHOP, resampleCHOP, shiftCHOP, shuffleCHOP, sortCHOP, spliceCHOP, stretchCHOP, timesliceCHOP, trailCHOP, trimCHOP, warpCHOP, xblendCHOP, xclipblenderCHOP
 
-**Math and Logic:**
-absolveCHOP, angleCHOP, expressionCHOP, functionCHOP, logicCHOP, mathCHOP
+**Audio:** audiobandeqCHOP, audiobinauralCHOP, audiodeviceinCHOP, audiodeviceoutCHOP, audiodynamicsCHOP, audioenvelopeCHOP, audiofileinCHOP, audiofileoutCHOP, audiofilterCHOP, audiomixCHOP, audiomovieCHOP, audiondiCHOP, audiooscillatorCHOP, audioparaeqCHOP, audiopitchshiftCHOP, audioplayCHOP, audiorenderCHOP, audiospectrumCHOP, audiostreaminCHOP, audiostreamoutCHOP, audiovstCHOP, audiowebrenderCHOP, oculusaudioCHOP, phonemeCHOP, pitchCHOP, spectrumCHOP
 
-**Timing and Animation:**
-beatCHOP, clockCHOP, countCHOP, cycleCHOP, keyframeCHOP, speedCHOP, timerCHOP
+**User input:** gestureCHOP, handleCHOP, joystickCHOP, keyboardinCHOP, mouseinCHOP, mouseoutCHOP, panelCHOP, renderpickCHOP, tabletCHOP
 
-**Filtering and Smoothing:**
-filterCHOP, lagCHOP, limitCHOP, scalerangeCHOP, slopeCHOP, springCHOP, triggerCHOP, warpCHOP
+**Tracking and sensors:** blacktraxCHOP, blobtrackCHOP, bodytrackCHOP, facetrackCHOP, freedinCHOP, freedoutCHOP, hokuyoCHOP, kinectCHOP, kinectazureCHOP, leapmotionCHOP, leuzerod4CHOP, mosysCHOP, ncamCHOP, oakdeviceCHOP, oakselectCHOP, oculusriftCHOP, openvrCHOP, optitrackinCHOP, pantiltCHOP, posistagenetCHOP, realsenseCHOP, stypeinCHOP, stypeoutCHOP, zedCHOP
 
-**Channel Manipulation:**
-analyzeCHOP, attributeCHOP, blendCHOP, clipCHOP, clipBlenderCHOP, copyCHOP, crossCHOP, deleteCHOP, delayCHOP, envelopeCHOP, eventCHOP, extendCHOP, fanCHOP, feedbackCHOP, holdCHOP, interpolateCHOP, lookupCHOP, mergeCHOP, overrideCHOP, renameCHOP, reorderCHOP, replaceCHOP, resampleCHOP, shiftCHOP, shuffleCHOP, snapshotCHOP, sortCHOP, stretchCHOP, switchCHOP, trimCHOP, transformCHOP
+**Protocols and devices:** dmxinCHOP, dmxoutCHOP, engineoutCHOP, ltcinCHOP, ltcoutCHOP, midiinCHOP, midiinmapCHOP, midioutCHOP, oscinCHOP, oscoutCHOP, pipeinCHOP, pipeoutCHOP, renderstreaminCHOP, serialCHOP, sharedmeminCHOP, sharedmemoutCHOP, st2110deviceCHOP, syncinCHOP, syncoutCHOP, touchinCHOP, touchoutCHOP
 
-**Sequence:**
-sequencerCHOP, timesliceCHOP
+**Lasers:** etherdreamCHOP, heliosdacCHOP, laserCHOP, laserdeviceCHOP, pangolinCHOP
 
-**Input Devices:**
-joystickCHOP, keyboardinCHOP, mouseinCHOP, mouseoutCHOP, tabletCHOP, hotkeysCHOP, gestureCHOP, leapMotionCHOP
+**Scene and info:** bulletsolverCHOP, hogCHOP, infoCHOP, objectCHOP, parameterCHOP, performCHOP, phaserCHOP
 
-**Tracking and Body:**
-accelCHOP, bodyTrackCHOP, faceTrackCHOP, handTrackCHOP, kinectCHOP, openvrCHOP, posetrackCHOP, zedCHOP
+**Conversion:** dattoCHOP, fileinCHOP, fileoutCHOP, poptoCHOP, scanCHOP, soptoCHOP, toptoCHOP
 
-**Object and Scene:**
-objectCHOP, panelCHOP, parameterCHOP, performCHOP, renderPickCHOP, infoCHOP
+**Routing:** bindCHOP, importselectCHOP, inCHOP, nullCHOP, outCHOP, selectCHOP, switchCHOP
 
-**Network Protocols:**
-dmxinCHOP, dmxoutCHOP, oscInCHOP, oscOutCHOP, tcpipCHOP, udpinCHOP, udpoutCHOP, serialCHOP, pipeinCHOP, pipeoutCHOP, sharedmeminCHOP, sharedmemoutCHOP
+**Scripting:** cplusplusCHOP, scriptCHOP
 
-**Timecode:**
-ltcInCHOP, ltcOutCHOP
 
-**MIDI:**
-midievtCHOP, midiinCHOP, midiinmapCHOP, midioutCHOP
+### DATs (Data and Text): 76
 
-**Lighting and Stage:**
-blacktraxCHOP, etherdreamCHOP, laserCHOP, ncamCHOP
+**Text and tables:** jsonDAT, tableDAT, textDAT, xmlDAT
 
-**Data Conversion:**
-datInCHOP, sopToCHOP, topToCHOP, datToCHOP, chopToDAT
+**Callbacks:** chopexecuteDAT, datexecuteDAT, executeDAT, opexecuteDAT, panelexecuteDAT, parameterexecuteDAT, pargroupexecuteDAT
 
-**File I/O:**
-fileinCHOP, fileoutCHOP
+**Table editing:** convertDAT, evaluateDAT, insertDAT, lookupDAT, mergeDAT, reorderDAT, selectDAT, sortDAT, substituteDAT, transposeDAT
 
-**I/O and Routing:**
-inCHOP, outCHOP, nullCHOP, selectCHOP, touchinCHOP, touchoutCHOP, bindCHOP, trailCHOP
+**Conversion:** choptoDAT, poptoDAT, soptoDAT
 
-**Scripting:**
-scriptCHOP, cplusplusCHOP, sTypeCHOP
+**Files:** fileinDAT, fileoutDAT, folderDAT, mediafileinfoDAT
 
-### DATs (Data and Text)
+**Network and protocols:** artnetDAT, dmxmapDAT, mqttclientDAT, ndiDAT, oscinDAT, oscoutDAT, serialDAT, socketioDAT, tcpipDAT, tuioinDAT, udpinDAT, udpoutDAT, udtinDAT, udtoutDAT, webDAT, webclientDAT, webrtcDAT, webserverDAT, websocketDAT
 
-**Text and Tables:**
-textDAT, jsonDAT, xmlDAT, tableDAT
+**MIDI and devices:** etherdreamDAT, keyboardinDAT, midieventDAT, midiinDAT, mpcdiDAT, multitouchinDAT
 
-**Scripting and Execution:**
-scriptDAT, executeDAT, evaluateDAT, expressionDAT, functionDAT
+**Lists of devices:** audiodevicesDAT, monitorsDAT, serialdevicesDAT, videodevicesDAT
 
-**Execute Callbacks:**
-chopexecuteDAT, datexecuteDAT, panelexecuteDAT, parameterexecuteDAT
+**Scene inspection:** clipDAT, engineoutDAT, errorDAT, examineDAT, indicesDAT, infoDAT, opfindDAT, parameterDAT, performDAT, renderpickDAT
 
-**Data Manipulation:**
-insertDAT, mergeDAT, renameDAT, reorderDAT, selectDAT, sortDAT, substituteDAT, switchDAT, transposeDAT, overrideDAT
+**Logging:** fifoDAT
 
-**Data Conversion:**
-chopToDAT, datToDAT, sopToDAT
+**Routing:** inDAT, nullDAT, outDAT, switchDAT, touchinDAT, touchoutDAT
 
-**File I/O:**
-fileinDAT, fileoutDAT, folderDAT, fifoDAT
+**Scripting:** cplusplusDAT, scriptDAT
 
-**Network Protocols:**
-oscInDAT, oscOutDAT, tcpipDAT, udpinDAT, udpoutDAT, serialDAT, websocketDAT, webDAT, webrtcDAT, mqttclientDAT
 
-**MIDI:**
-midievtDAT, midiinDAT
+### COMPs (Components): 42
 
-**DMX and Stage:**
-artnetDAT, etherdreamDAT
+**Containers:** baseCOMP, containerCOMP
 
-**Device and Hardware:**
-keyboardinDAT, multitouchDAT
+**Panels (UI):** buttonCOMP, fieldCOMP, graphCOMP, listCOMP, opviewerCOMP, parameterCOMP, sliderCOMP, tableCOMP, textCOMP, widgetCOMP
 
-**OPC-UA:**
-opcuaDAT
+**3D objects:** ambientlightCOMP, blendCOMP, boneCOMP, cameraCOMP, camerablendCOMP, constraintCOMP, environmentlightCOMP, geometryCOMP, geotextCOMP, glslCOMP, handleCOMP, lightCOMP, nullCOMP
 
-**SQL:**
-sqlDAT
+**Simulation:** actorCOMP, bulletsolverCOMP, forceCOMP, nvidiaflexsolverCOMP, nvidiaflowemitterCOMP
 
-**Scene Inspection:**
-errorDAT, examineDAT, infochopDAT, parameterDAT, performDAT, realtimeDAT, renderPickDAT, treeDAT
+**Files and scenes:** fbxCOMP, usdCOMP
 
-**I/O and Routing:**
-inDAT, outDAT, nullDAT, touchinDAT, touchoutDAT
+**Animation and time:** animationCOMP, timeCOMP
 
-**Scripting:**
-cplusplusDAT
+**Other:** annotateCOMP, engineCOMP, networkCOMP, replicatorCOMP, selectCOMP, sharedmeminCOMP, sharedmemoutCOMP, windowCOMP
 
-### COMPs (Components)
 
-**Containers and Layout:**
-baseCOMP, containerCOMP
+### MATs (Materials): 18
 
-**UI Widgets:**
-buttonCOMP, fieldCOMP, listCOMP, sliderCOMP, tableCOMP, textCOMP, widgetCOMP
+**Lit:** pbrMAT, phongMAT
 
-**3D Scene:**
-cameraCOMP, geometryCOMP, lightCOMP, handleCOMP
+**Unlit and styles:** constantMAT, depthMAT, lineMAT, pointMAT, pointspriteMAT, wireframeMAT
 
-**Animation:**
-animationCOMP, timelineCOMP
+**Custom shaders:** glslMAT
 
-**USD and glTF:**
-usdCOMP, gltfCOMP
+**Routing:** inMAT, nullMAT, outMAT, selectMAT, sharedmeminMAT, sharedmemoutMAT, switchMAT, touchinMAT, touchoutMAT
 
-**Viewing:**
-opviewerCOMP, parameterCOMP
-
-**Replication:**
-replicatorCOMP
-
-**Windowing:**
-windowCOMP
-
-**Tracking and Devices:**
-kinectazureCOMP
-
-**Video Streaming:**
-videostreaminCOMP, videostreamoutCOMP
-
-**Display Sharing:**
-syphonSpoutCOMP
-
-**Routing:**
-selectCOMP
-
-**Legacy UI:**
-blindCOMP
-
-**KeyFrames:**
-kFCOMP
-
-### MATs (Materials)
-
-**Physically Based:**
-pbrMAT
-
-**Classic Shading:**
-phongMAT, constantMAT
-
-**Custom Shaders:**
-glslMAT
-
-**Geometry Rendering Styles:**
-lineMAT, pointMAT, pointspriteMAT, wireframeMAT
-
-**Depth:**
-depthMAT
-
-**Texturing:**
-texturelayerMAT
-
-**Instancing:**
-instMAT
-
-**Shared Properties:**
-commonMAT
-
-**Routing:**
-switchMAT
 
 ---
 
 ## Parameter Discovery
 
-Use the `td_op` MCP tool to inspect any operator and discover all its parameters, their current values, defaults, types, and labels.
-
-### Inspecting an Operator
+Never guess a parameter name: they're short internal names (`resolutionw`, not "Resolution").
 
 ```
-td_op(path="/project1/geo1")
+td_op(type="noiseTOP")                          -> every parameter of a type, by page, with defaults
+td_op(type="noiseTOP", pars="resolution* type") -> details: label, default, menu items, limits
+td_op(path="/project1/noise1")                  -> what's changed from default, wires, flags, problems
+td_op(path="/project1/noise1", pars="period")   -> one parameter in full, with its expression or bind
+td_set_par(path="/project1/noise1", pars={"period": 2, "amp": {"expr": "absTime.seconds % 1"}})
+td_children(path="/", depth=2, type="TOP")      -> what's there
 ```
 
-This returns the operator's full parameter list including name, value, default, type (style), label, and page grouping.
+A wrong name in `td_set_par` or `td_build` fails and lists the closest real names; a bad menu item lists the
+closest items.
 
-### Reading a Single Parameter
+### Operator members, not parameters
 
-```
-td_get_par(path="/project1/geo1", name="tx")
-```
-
-Returns the parameter's value, default, type, and metadata.
-
-### Setting a Parameter
-
-```
-td_set_par(path="/project1/geo1", name="tx", value=1.5)
-```
-
-### Discovering Children
-
-```
-td_children(path="/", depth=2)
-```
-
-Lists all child operators at a path, useful for understanding scene hierarchy before navigating into specific operators.
-
-### Common Parameter Names
-
-Most operators share these built-in parameters:
-
-| Parameter | Description |
-|-----------|-------------|
-| `name` | Operator name |
-| `nodeX`, `nodeY` | Position in network editor |
-| `nodeWidth`, `nodeHeight` | Size in network editor |
-| `comment` | User comment |
-| `tags` | Space-separated tag list |
-| `clone` | Clone source path |
-| `externaltox` | External tox file path |
-| `enableexternaltox` | Whether external tox is active |
+`name`, `nodeX`, `nodeY`, `nodeWidth`, `nodeHeight`, `comment`, `tags`, `docked`, `inputs`, `outputs`, `render` and
+`display` are attributes of the operator itself: `n.nodeX = 200`, not `n.par.nodeX`. Most COMPs also have the
+parameters `externaltox`, `enableexternaltox` and `clone`.
 
 ### Parameter Modes
 
-Parameters can be set to different modes:
-
-| Mode | Constant | Description |
-|------|----------|-------------|
-| `ParMode.CONSTANT` | Direct value | Default mode, holds a fixed value |
-| `ParMode.EXPRESSION` | Python expression | Evaluated each frame |
-| `ParMode.EXPORT` | CHOP export | Driven by a CHOP channel |
-| `ParMode.BIND` | Bind reference | Two-way binding to another parameter |
+| Mode | Description | `td_set_par` |
+|------|-------------|--------------|
+| `ParMode.CONSTANT` | A fixed value | a plain value |
+| `ParMode.EXPRESSION` | Python expression, evaluated when needed | `{"expr": "..."}` |
+| `ParMode.EXPORT` | Driven by a CHOP channel | |
+| `ParMode.BIND` | Two-way link to another parameter | `{"bind": "..."}` |
 
 ### Example: Create and Configure an Operator
 
 ```python
-# Create a noise TOP
 n = base.create(noiseTOP, 'noise1')
 
-# Set parameters
 n.par.resolutionw = 1920
 n.par.resolutionh = 1080
 n.par.mono = True
 n.par.period = 2.0
 
-# Position in network editor
+# Position in the network editor: members, not parameters
 n.nodeX = 200
 n.nodeY = -100
-
-# Use td_op to discover what other parameters are available
-# td_op(path=n.path)
 ```

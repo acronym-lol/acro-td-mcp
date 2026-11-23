@@ -841,25 +841,22 @@ def follow_skipped(path, own_path):
     return td_system_path(path) or _under(path, own_path)
 
 
-def scan_new(lookup, high, max_gap=256):
-    """
-    Objects made since `high`, the highest operator id seen so far.
+def highest_id(objects):
+    """The highest `id` among `objects` (0 for none): taken before a write, for made_since after it."""
+    return max((o.id for o in objects), default=0)
 
-    TouchDesigner numbers operators in creation order and never reuses an id, so
-    lookup(id) above `high` finds exactly the new ones. An operator made and destroyed
-    in between leaves a gap, so the scan stops only after `max_gap` misses in a row.
-    Returns (found, new_high).
+
+def made_since(objects, base):
     """
-    found, i, misses = [], high + 1, 0
-    while misses < max_gap:
-        obj = lookup(i)
-        if obj is None:
-            misses += 1
-        else:
-            found.append(obj)
-            high, misses = i, 0
-        i += 1
-    return found, high
+    The objects with an id above `base`, oldest first: what a write made, given the
+    highest id that existed before it.
+
+    TouchDesigner numbers operators in creation order and never reuses an id, so this
+    holds however many were made and destroyed in between. (Walking ids upward from the
+    last one seen didn't: operators made and destroyed outside any write left gaps of
+    over 1,500 ids, and a walk that gives up after a few hundred misses never got past them.)
+    """
+    return sorted((o for o in objects if o.id > base), key=lambda o: o.id)
 
 
 def follow_group(items):
