@@ -25,6 +25,18 @@ class Obj:
         self.id = id_
 
 
+class MayCreate(unittest.TestCase):
+    def test_code_that_creates_or_copies_does(self):
+        for code in ("op('/p').create(noiseTOP, 'n')", "me.copy(op('a'))", "x = 1\ndef f():\n    return me.loadTox('a.tox')\nf()",
+                     "[me.create(nullTOP) for _ in range(3)]", "ui.copyOPs([a])\nui.pasteOPs(me)"):
+            self.assertTrue(core.may_create(code), code)
+
+    def test_reads_dont(self):
+        for code in ("op('/p/n').par.period.eval()", "[c.name for c in op('/p').children]",
+                     "x = op('/p/n')\nx.par.tx = 1", "print(me.path)", "x = = 1"):
+            self.assertFalse(core.may_create(code), code)
+
+
 class MadeSince(unittest.TestCase):
     def test_finds_everything_above_the_base_across_any_gap(self):
         # 103 to 58,159 made and destroyed outside any write: a gap no id walk gets past

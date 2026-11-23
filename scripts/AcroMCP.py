@@ -405,7 +405,8 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         stderr_capture = StringIO()
         old_stdout, old_stderr = sys.stdout, sys.stderr
 
-        scanning = self._scanBegin()
+        # Finding what the code made costs two passes over every operator, so only for code that can make any
+        scanning = core.may_create(code) and self._scanBegin()
         try:
             sys.stdout = stdout_capture
             sys.stderr = stderr_capture
@@ -429,7 +430,7 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         for name, captured in (('stdout', stdout_capture), ('stderr', stderr_capture)):
             if captured.getvalue():
                 reply[name] = captured.getvalue()
-        check = self._afterWrite(self._scanEnd() if scanning else [])
+        check = self._afterWrite(self._scanEnd()) if scanning else None
         if check and reply.get('success') is not False:
             reply['check'] = check
         return self._jsonResponse(response, 400 if reply.get('success') is False else 200, reply)

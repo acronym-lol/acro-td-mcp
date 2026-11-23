@@ -92,6 +92,22 @@ async function latency(session: McpSession, sandbox: string) {
   return out;
 }
 
+/**
+ * Wait about `frames` frames without talking to TouchDesigner, then check `done` (and only
+ * then poll, once a second). td.waitFrames() polls every 20 ms, and each poll is a request:
+ * an "idle" window measured that way had a request in about half its frames, so its median
+ * cook time flipped between idle and request cost depending on timing.
+ */
+async function quietWait(td: TD, frames: number, done: () => Promise<boolean>, timeoutMs = 60_000) {
+  const fps = (await td.fps()) || 60;
+  await new Promise((r) => setTimeout(r, (frames / fps) * 1000 * 1.15 + 300));
+  const deadline = Date.now() + timeoutMs;
+  while (!(await done())) {
+    if (Date.now() > deadline) throw new Error(`TouchDesigner didn't get through ${frames} frames in time`);
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
 /** Per-frame times from a Perform CHOP recorded by a Trail CHOP, idle and during a burst of calls. */
 async function frames(td: TD, session: McpSession, sandbox: string) {
   await td.exec(
@@ -114,7 +130,8 @@ async function frames(td: TD, session: McpSession, sandbox: string) {
     `{'msec': list(op('${sandbox}/trail')['msec'].vals[-${n}:]), 'cpu': list(op('${sandbox}/trail')['cpumsec'].vals[-${n}:])}`);
   const stats = (xs: number[]) => ({ median: round(median(xs)), p95: round(pct(xs, 0.95)), max: round(Math.max(...xs)) });
 
-  await td.waitFrames(620, 60_000);
+  const start = await td.frame();
+  await quietWait(td, 620, async () => (await td.frame()) - start >= 620);
   const idle = await read(600);
 
   const f0 = await td.frame();
@@ -137,7 +154,7 @@ async function idleCooks(td: TD) {
     "for k in range(13, 304, 10):\n" +
     "    run(\"op('/').fetch('mcp_bench_idle')['samples'].append(op('/AcroMCP/webserver').cpuCookTime)\", delayFrames=k)\n" +
     `run("op('/').fetch('mcp_bench_idle').update(after=${cooks})", delayFrames=304)`);
-  await td.waitFrames(310, 30_000);
+  await quietWait(td, 310, () => td.eval<boolean>("'after' in op('/').fetch('mcp_bench_idle')"));
   const r = await td.eval<{ before: Record<string, number>; after: Record<string, number>; samples: number[] }>(
     "op('/').fetch('mcp_bench_idle')");
   await td.exec("op('/').unstore('mcp_bench_idle')");
@@ -166,8 +183,13 @@ function gate(cur: any, base: any): boolean {
   rows.push(["no new idle cooks", newCooks.length === 0, newCooks.join(", ") || "none"]);
   const ws = cur.idle.webserverMedianMs, wsb = base.idle.webserverMedianMs;
   rows.push(["Web Server DAT idle cook", ws <= Math.max(wsb * 1.5, wsb + 0.01), `${ws} vs ${wsb} ms`]);
-  const bm = cur.frames.burst.msec.max, bbm = base.frames.burst.msec.max;
-  rows.push(["worst frame in a 100-call burst", bm <= bbm * 1.2, `${bm} vs ${bbm} ms`]);
+  // CPU time per frame: wall time (msec) includes waiting for the display when TD runs vsynced,
+  // which it did on 2026-11-23 (idle msec 16.6 against 4.4 cpumsec) and not for the Phase 0 baseline
+  const bm = cur.frames.burst.cpumsec.max, bbm = base.frames.burst.cpumsec.max;
+  rows.push(["worst frame CPU in a 100-call burst", bm <= bbm * 1.2, `${bm} vs ${bbm} ms`]);
+  console.log(`info  burst CPU median ${cur.frames.burst.cpumsec.median} vs ${base.frames.burst.cpumsec.median}, ` +
+    `p95 ${cur.frames.burst.cpumsec.p95} vs ${base.frames.burst.cpumsec.p95}; idle CPU median ` +
+    `${cur.frames.idle.cpumsec.median} vs ${base.frames.idle.cpumsec.median} ms`);
 
   for (const [what, ok, detail] of rows) console.log(`${ok ? "ok  " : "FAIL"}  ${what}: ${detail}`);
   return rows.every(([, ok]) => ok);

@@ -841,6 +841,30 @@ def follow_skipped(path, own_path):
     return td_system_path(path) or _under(path, own_path)
 
 
+# The methods TouchDesigner Python makes operators with (COMP.create, copy, copyOPs, loadTox; ui.copyOPs/paste)
+CREATORS = frozenset(('create', 'copy', 'copyOPs', 'loadTox', 'paste', 'pasteOPs'))
+
+
+def may_create(code):
+    """
+    Whether Python source could make operators: it names one of CREATORS anywhere,
+    nested functions included. Code that can't is spared the two passes over every
+    operator that finding new ones takes (about 2.4 ms on a 6,000-operator project).
+    Code that doesn't compile can't make anything.
+    """
+    try:
+        compiled = compile(code, CODE_FILENAME, 'exec')
+    except (SyntaxError, ValueError):
+        return False
+    stack = [compiled]
+    while stack:
+        c = stack.pop()
+        if CREATORS.intersection(c.co_names):
+            return True
+        stack.extend(k for k in c.co_consts if hasattr(k, 'co_names'))
+    return False
+
+
 def highest_id(objects):
     """The highest `id` among `objects` (0 for none): taken before a write, for made_since after it."""
     return max((o.id for o in objects), default=0)
