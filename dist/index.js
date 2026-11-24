@@ -34769,9 +34769,10 @@ var AcroMCPClient = class {
     return this.request(`/api/children?${params}`);
   }
   /** Create, set and wire operators in one call; see AcroMCP's _handleBuild. */
-  async build(parent, ops, arrange) {
+  async build(parent, ops, options = {}) {
     const body = { parent, ops };
-    if (arrange !== void 0) body.arrange = arrange;
+    if (options.annotate?.length) body.annotate = options.annotate;
+    if (options.arrange !== void 0) body.arrange = options.arrange;
     return this.request("/api/build", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -43275,7 +43276,8 @@ Traps:
 - Parameter names are the internal ones (resolutionw, not Resolution); menus take the item name. A wrong name gets the closest ones.
 - A GLSL compile failure is only a warning on the TOP, and a failing Python callback is a script error; td_errors reports both, with the compile log.
 - run(..., delayFrames=N) waits for the timeline to play; add delayRef=op('/ui') to run while it's paused. td_health shows whether it's playing.
-- Operators made in Python land at 0,0; td_build places what it makes, td_arrange tidies. Writes report overlaps and new errors.`;
+- Operators made in Python land at 0,0; td_build places what it makes, td_arrange tidies. Writes report overlaps and new errors.
+- Notes go in annotations, not text DATs: td_build's annotate frames each group (short title, a line of body).`;
 var READS = { readOnlyHint: true };
 var WRITES = { readOnlyHint: false, destructiveHint: false };
 function createServer(client, options = {}) {
@@ -43481,7 +43483,7 @@ function createServer(client, options = {}) {
     "td_build",
     {
       title: "Build Operators",
-      description: "Create, set and wire operators in one call, placed tidily. Checked before anything changes; an existing operator with that name is updated, so re-running is safe.",
+      description: "Create, set and wire operators in one call, placed tidily. Checked before anything changes; existing names are updated, so re-running is safe.",
       inputSchema: {
         parent: external_exports.string().describe("COMP to build in"),
         ops: external_exports.array(external_exports.object({
@@ -43490,17 +43492,22 @@ function createServer(client, options = {}) {
           pars: external_exports.record(external_exports.string(), external_exports.unknown()).optional().describe("Values, or {expr} or {bind}"),
           inputs: external_exports.array(external_exports.string().nullable()).optional().describe("In order; [] disconnects"),
           at: external_exports.array(external_exports.number()).optional().describe("[x, y]")
-        }))
+        })),
+        annotate: external_exports.array(external_exports.object({
+          title: external_exports.string(),
+          body: external_exports.string().optional(),
+          ops: external_exports.array(external_exports.string())
+        })).optional()
       },
       annotations: WRITES
     },
-    async ({ parent, ops }) => ok(await client.build(parent, ops))
+    async ({ parent, ops, annotate }) => ok(await client.build(parent, ops, { annotate }))
   );
   server.registerTool(
     "td_arrange",
     {
       title: "Arrange Network",
-      description: "Tidy a COMP's network, or just the named operators: wires left to right, no overlaps.",
+      description: "Tidy a COMP's network, or just the named operators: wires left to right, clear of operators, annotations kept.",
       inputSchema: {
         path: external_exports.string().describe("COMP path"),
         ops: external_exports.array(external_exports.string()).optional().describe("Only these")

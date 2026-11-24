@@ -1,15 +1,30 @@
 """The tidy layout (td_build, td_arrange) and the tidiness report after writes."""
 
+import json
+import os
 import random
 import unittest
 
 import support  # noqa: F401
 import acromcp_core as core
 
+# Networks agents built in the trials (test/trials), as td_arrange sees them: sizes, wires
+# with their input index, docked operators. Only the structure; where they sat is ignored.
+NETWORKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures', 'networks.json')
+
 
 def node(i, x=0, y=0, w=130, h=90, docked=()):
     return {'id': i, 'x': x, 'y': y, 'w': w, 'h': h,
             'docked': [{'id': d, 'w': 130, 'h': 90} for d in docked]}
+
+
+def trial_networks():
+    with open(NETWORKS, encoding='utf-8') as f:
+        return json.load(f)
+
+
+def wires(nodes):
+    return [(src, n['id'], k) for n in nodes for k, src in n['inputs']]
 
 
 def blocks(nodes, pos):
@@ -108,6 +123,162 @@ class Layout(unittest.TestCase):
             assert_no_overlaps(self, nodes, pos)
             for a, b in edges:
                 self.assertLess(pos[a][0], pos[b][0], f'trial {trial}: {a} -> {b} runs backwards')
+
+
+class WiresStayOffOperators(unittest.TestCase):
+    def test_a_wire_that_skips_columns_runs_in_a_lane(self):
+        nodes = [node(i) for i in 'abcd']
+        edges = [('a', 'b', 0), ('b', 'c', 0), ('c', 'd', 0), ('a', 'd', 1)]
+        pos = core.layout(nodes, edges)
+        self.assertEqual(core.wire_hits(nodes, edges, pos), [])
+
+    def test_a_source_sits_just_left_of_what_it_feeds(self):
+        nodes = [node(i) for i in ('a', 'b', 'c', 'd', 'src')]
+        pos = core.layout(nodes, [('a', 'b'), ('b', 'c'), ('c', 'd'), ('src', 'd', 1)])
+        self.assertEqual(pos['src'][0], pos['c'][0])
+
+    def test_docked_operators_keep_their_order(self):
+        g = node('g')
+        g['docked'] = [{'id': 'compute', 'w': 130, 'h': 90, 'x': 320}, {'id': 'pixel', 'w': 130, 'h': 90, 'x': 0},
+                       {'id': 'info', 'w': 130, 'h': 90, 'x': 160}]
+        pos = core.layout([g, node('out')], [('g', 'out')])
+        self.assertLess(pos['pixel'][0], pos['info'][0])
+        self.assertLess(pos['info'][0], pos['compute'][0])
+
+    def test_a_docked_row_can_end_at_its_hosts_right_edge(self):
+        offs = core.dock_offsets([('pixel', 130, 90), ('info', 130, 90)], host_w=130, side='left')
+        self.assertEqual(offs, {'pixel': (-160, -120), 'info': (0, -120)})
+
+    def test_trial_networks_have_no_wires_over_operators(self):
+        over_docks = 0
+        for name, nodes in trial_networks().items():
+            edges = wires(nodes)
+            pos = core.layout(nodes, edges)
+            docks = {d['id'] for n in nodes for d in n['docked']}
+            hits = core.wire_hits(nodes, edges, pos)
+            self.assertEqual([h for h in hits if h[2] not in docks], [], f'{name}: wires over operators')
+            over_docks += sum(1 for h in hits if h[2] in docks)
+            assert_no_overlaps(self, nodes, pos)
+        # A few are unavoidable: a wire changing rows right beside a docked GLSL crosses its
+        # row on one side or the other. The old layout crossed docked operators 47 times.
+        self.assertLessEqual(over_docks, 4)
+
+    def test_wire_crosses_ignores_a_graze(self):
+        pts = core.wire_points((0, 0, 100, 100), (300, 0, 400, 100))
+        self.assertFalse(core.wire_crosses(pts, (150, 52, 250, 150)), 'only touches the bottom edge')
+        self.assertTrue(core.wire_crosses(pts, (150, 0, 250, 100)))
+
+
+class Frames(unittest.TestCase):
+    def frame(self, fid, members, title='Group', body=''):
+        return {'id': fid, 'members': members, 'title': title, 'body': body, 'title_h': core.FRAME_TITLE,
+                'x': 0, 'y': 0, 'w': 300, 'h': 200}
+
+    def boxes(self, nodes, pos):
+        out = {}
+        for n in nodes:
+            x, y = pos[n['id']]
+            out[n['id']] = (x, y, x + n['w'], y + n['h'])
+            for d in n['docked']:
+                dx, dy = pos[d['id']]
+                out[d['id']] = (dx, dy, dx + d['w'], dy + d['h'])
+        return out
+
+    def assertInside(self, box, frame, header):
+        fx, fy, fw, fh = frame
+        self.assertTrue(fx < box[0] and box[2] < fx + fw and fy < box[1] and box[3] <= fy + fh - header,
+                        f'{box} is not inside {frame} under a {header} header')
+
+    def test_members_sit_inside_their_frame_under_its_text(self):
+        body = 'Advects dye through the velocity field, then fades it a little each frame.'
+        nodes = [node('a'), node('b'), node('c', docked=['c_info']), node('out')]
+        frames = [self.frame('f', ['a', 'b', 'c'], body=body)]
+        pos, framed = core.layout_framed(nodes, [('a', 'b'), ('b', 'c'), ('c', 'out')], frames)
+        box = self.boxes(nodes, pos)
+        header = core.frame_header('Group', body, framed['f'][2])
+        for i in ('a', 'b', 'c', 'c_info'):
+            self.assertInside(box[i], framed['f'], header)
+        fx, fy, fw, fh = framed['f']
+        self.assertGreaterEqual(box['out'][0], fx + fw, 'out is outside, to the right')
+        self.assertEqual(pos['f'], (fx, fy))
+
+    def test_a_wire_from_outside_keeps_a_lane_through_the_frame(self):
+        nodes = [node(i) for i in ('src', 'a', 'b', 'c')]
+        edges = [('a', 'b', 0), ('b', 'c', 0), ('src', 'c', 1)]
+        pos, _ = core.layout_framed(nodes, edges, [self.frame('f', ['a', 'b', 'c'])])
+        self.assertEqual(core.wire_hits(nodes, edges, pos), [])
+
+    def test_frames_can_hold_frames(self):
+        nodes = [node(i) for i in ('a', 'b', 'c')]
+        frames = [self.frame('outer', ['inner', 'c']), self.frame('inner', ['a', 'b'])]
+        pos, framed = core.layout_framed(nodes, [('a', 'b'), ('b', 'c')], frames)
+        ix, iy, iw, ih = framed['inner']
+        self.assertInside((ix, iy, ix + iw, iy + ih), framed['outer'], core.FRAME_TITLE)
+        box = self.boxes(nodes, pos)
+        self.assertInside(box['a'], framed['inner'], core.FRAME_TITLE)
+        self.assertInside(box['c'], framed['outer'], core.FRAME_TITLE)
+
+    def test_an_empty_frame_keeps_its_size(self):
+        frames = [self.frame('note', [])]
+        pos, framed = core.layout_framed([node('a'), node('b')], [('a', 'b')], frames)
+        self.assertEqual(framed['note'][2:], (300, 200))
+
+    def test_random_frames_hold_their_members_and_never_overlap(self):
+        rng = random.Random(99)
+        for trial in range(30):
+            count = rng.randint(4, 24)
+            nodes = [node(f'n{i}', docked=[f'n{i}_d'] if rng.random() < 0.2 else []) for i in range(count)]
+            edges = [(f'n{a}', f'n{b}', 0) for a in range(count) for b in range(a + 1, count) if rng.random() < 0.15]
+            ids = [n['id'] for n in nodes]
+            rng.shuffle(ids)
+            frames, start = [], 0
+            for f in range(rng.randint(1, 3)):
+                take = rng.randint(1, max(1, count // 3))
+                if start + take <= count:
+                    frames.append(self.frame(f'f{f}', ids[start:start + take], body='x' * rng.randint(0, 120)))
+                    start += take
+            pos, framed = core.layout_framed(nodes, edges, frames)
+            box = self.boxes(nodes, pos)
+            owner = {m: f['id'] for f in frames for m in f['members']}
+            for n in nodes:
+                own = owner.get(n['id'])
+                parts = [n['id']] + [d['id'] for d in n['docked']]
+                for fid, fb in framed.items():
+                    header = core.frame_header('Group', frames[int(fid[1:])]['body'], fb[2])
+                    for p in parts:
+                        if fid == own:
+                            self.assertInside(box[p], fb, header)
+                        else:
+                            self.assertFalse(core.check_overlap(
+                                {'x': box[p][0], 'y': box[p][1], 'width': box[p][2] - box[p][0], 'height': box[p][3] - box[p][1]},
+                                {'x': fb[0], 'y': fb[1], 'width': fb[2], 'height': fb[3]}),
+                                f'trial {trial}: {p} overlaps {fid}')
+            keys = sorted(framed)
+            for i, a in enumerate(keys):
+                for b in keys[i + 1:]:
+                    fa, fb = framed[a], framed[b]
+                    self.assertFalse(core.check_overlap({'x': fa[0], 'y': fa[1], 'width': fa[2], 'height': fa[3]},
+                                                        {'x': fb[0], 'y': fb[1], 'width': fb[2], 'height': fb[3]}),
+                                     f'trial {trial}: {a} overlaps {b}')
+
+    def test_the_header_grows_with_the_body(self):
+        short = core.frame_header('T', '', 400)
+        one = core.frame_header('T', 'One line.', 400)
+        many = core.frame_header('T', 'word ' * 100, 400)
+        self.assertEqual(short, core.FRAME_TITLE)
+        self.assertLess(short, one)
+        self.assertLess(one, many)
+
+    def test_fit_frame_encloses_the_boxes_and_its_title(self):
+        x, y, w, h = core.fit_frame([(0, 0, 130, 90), (200, -200, 330, -110)], 'A rather long title for two')
+        self.assertEqual((x, y), (-core.FRAME_PAD, -200 - core.FRAME_PAD))
+        self.assertGreaterEqual(w, 330 + 2 * core.FRAME_PAD)
+        self.assertEqual(y + h, 90 + core.FRAME_PAD + core.FRAME_TITLE)
+
+    def test_annotation_names_come_from_the_title(self):
+        self.assertEqual(core.annotation_name('Pressure solve'), 'annot_pressure_solve')
+        self.assertEqual(core.annotation_name('  Dye: advect + fade!'), 'annot_dye_advect_fade')
+        self.assertEqual(core.annotation_name('***'), 'annot_note')
 
 
 class WireOrder(unittest.TestCase):

@@ -1,5 +1,5 @@
 {
-  "instructions": "Tools for the running TouchDesigner (TD). td_guide has workflows and reference; td_help has the official page for an operator or class.\nTraps:\n- Parameter names are the internal ones (resolutionw, not Resolution); menus take the item name. A wrong name gets the closest ones.\n- A GLSL compile failure is only a warning on the TOP, and a failing Python callback is a script error; td_errors reports both, with the compile log.\n- run(..., delayFrames=N) waits for the timeline to play; add delayRef=op('/ui') to run while it's paused. td_health shows whether it's playing.\n- Operators made in Python land at 0,0; td_build places what it makes, td_arrange tidies. Writes report overlaps and new errors.",
+  "instructions": "Tools for the running TouchDesigner (TD). td_guide has workflows and reference; td_help has the official page for an operator or class.\nTraps:\n- Parameter names are the internal ones (resolutionw, not Resolution); menus take the item name. A wrong name gets the closest ones.\n- A GLSL compile failure is only a warning on the TOP, and a failing Python callback is a script error; td_errors reports both, with the compile log.\n- run(..., delayFrames=N) waits for the timeline to play; add delayRef=op('/ui') to run while it's paused. td_health shows whether it's playing.\n- Operators made in Python land at 0,0; td_build places what it makes, td_arrange tidies. Writes report overlaps and new errors.\n- Notes go in annotations, not text DATs: td_build's annotate frames each group (short title, a line of body).",
   "tools": [
     {
       "name": "td_health",
@@ -378,7 +378,7 @@
     {
       "name": "td_build",
       "title": "Build Operators",
-      "description": "Create, set and wire operators in one call, placed tidily. Checked before anything changes; an existing operator with that name is updated, so re-running is safe.",
+      "description": "Create, set and wire operators in one call, placed tidily. Checked before anything changes; existing names are updated, so re-running is safe.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -428,6 +428,30 @@
                 "name"
               ]
             }
+          },
+          "annotate": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "body": {
+                  "type": "string"
+                },
+                "ops": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "title",
+                "ops"
+              ]
+            }
           }
         },
         "required": [
@@ -447,7 +471,7 @@
     {
       "name": "td_arrange",
       "title": "Arrange Network",
-      "description": "Tidy a COMP's network, or just the named operators: wires left to right, no overlaps.",
+      "description": "Tidy a COMP's network, or just the named operators: wires left to right, clear of operators, annotations kept.",
       "inputSchema": {
         "type": "object",
         "properties": {

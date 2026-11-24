@@ -110,6 +110,30 @@ callback and a broken shader as clean.
   type against that list and suggests the closest names.
 - **Multi-input operators grow a connector as each one is used.** A GLSL TOP showed 3; a Composite TOP shows one
   more than it has wired. So wiring by index re-reads `inputConnectors` each time.
+- **`inputConnectors` also counts spares, so it isn't how many inputs are drawn** (2025.33230, 2026-11-24): with
+  one wire in, a GLSL TOP has 3, a Composite or Switch TOP 2, a Null TOP 1, and an unwired Noise TOP 2. The layout
+  spreads inputs over the highest wired one instead, so a chain through a GLSL TOP stays level.
+
+## Annotations
+
+Checked on 2025.33230, 2026-11-24, in a scratch COMP of the test TD.
+
+- **`create(annotateCOMP, 'name')` ignores the name:** the new one is `annotate1`, `annotate2`, ... Renaming it
+  afterwards sticks.
+- **A script-made annotation starts as Mode `comment` with a red back colour** (1, 0, 0). Ones made in the network
+  editor are Mode `annotate`, grey 0.45, so td_build sets both.
+- **The title bar is inside the box:** `Titleheight` (30) at the top of `nodeHeight`, with the body under it. The
+  body text is about 18 units a line and 6 a character at the default `Bodyfontsize` of 10, wrapped to the width,
+  and drawn behind the operators (`layerzone` belowgrid). `acromcp_core.frame_header` leaves room for it.
+- **Moving or resizing one by script doesn't drag the operators inside;** only dragging in the editor does.
+- **`enclosedOPs` is a list property on the annotation,** and `enclosedBy` on an operator lists the annotations
+  around it. TDMCP's agent's annotations enclose their hosts' docked DATs too.
+- **`create(annotateCOMP)` ends the open undo block** (`endBlock()` afterwards raises "Cannot end non existent undo
+  operation"). Renaming it and setting its parameters, position and size don't. With two nested blocks open, it
+  ends one and the other still closes as one step holding everything, so td_build opens a spare level before
+  each annotation it makes.
+- **Its insides are new operators too** (an `annotation` panel with its own scripts), so the scan for what a write
+  made drops anything inside a new annotation.
 - **An unwired filter has an error straight away** ("Not enough sources specified" on a Null TOP with no input),
   which the check after a write reports.
 

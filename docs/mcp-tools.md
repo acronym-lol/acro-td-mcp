@@ -23,7 +23,7 @@ Every tool the Acro TD MCP server registers. For the request and reply of each H
 
 ### `td_health`
 
-The build, the build the project was saved with, the project, the target and current frame rate, whether the timeline is playing, perform mode, whether Follow is on, and TouchDesigner's Samples folder.
+The build, the build the project was saved with, the project, the target and current frame rate, whether the timeline is playing, perform mode, whether Follow and Annotate are on, and TouchDesigner's Samples folder.
 
 A paused timeline matters: it stops feedback and simulations, and delayed `run()` calls wait for play unless they use `delayRef=op('/ui')`.
 
@@ -173,18 +173,40 @@ Create, set and wire a group of operators in one call and one undo step.
 
 **Safe to re-run:** an operator that exists with the same name and type is updated, not duplicated.
 
-**Placement:** new operators are laid out left to right, just right of whatever feeds them or in clear space, with docked DATs under their host. If a setting fails, the rest is still built and the failed call lists what to fix.
+**Placement:** new operators are laid out the way `td_arrange` does it, just right of whatever feeds them or in clear space, clear of other operators and annotations. If a setting fails, the rest is still built and the failed call lists what to fix.
+
+**Annotations:** `annotate` frames groups of operators, one annotation per functional group:
+
+```json
+{"parent": "/project1", "ops": [...], "annotate": [
+  {"title": "Pressure solve", "body": "Jacobi iterations; Passes sets how many.", "ops": ["divergence", "pressure", "p_fb"]}
+]}
+```
+
+- Each annotation is named `annot_` plus its title (`annot_pressure_solve`), so a re-run updates it.
+- Its operators are laid out together inside it, and it's sized around them with room for its title and body.
+- `ops` can name operators the build makes or ones already in the network. An operator goes in one annotation.
+- `color` (`[r, g, b]`, 0 to 1) is optional; new ones get TouchDesigner's grey.
+- With **Annotate** off (the component's MCP page), annotations are skipped and the reply says so.
+
+The reply lists them under `annotated`.
 
 ### `td_arrange`
 
 Tidy a component's network (`path`), or just the operators named in `ops`.
 
-**The layout:**
-- Wired operators go in columns, left to right in wire order, ordered to cut crossing wires and level with their inputs.
-- Docked DATs go back under their host, where TouchDesigner itself puts them.
+**The layout keeps wires off operators:**
+- Wired operators go in columns, left to right in wire order. A source sits just left of what it feeds.
+- A wire that skips columns keeps a lane clear through each column it passes.
+- Each operator lines up with the input whose wire is longest, so long wires run straight.
+- Docked DATs go under their host in TouchDesigner's order, running right as TouchDesigner places them, or left when that keeps a wire off them.
 - Unwired operators go in rows underneath.
 
-A whole network keeps its top-left corner; named operators move to the nearest clear spot.
+**Annotations:** a whole network keeps each annotation's operators together inside it, and resizes it around them. An operator belongs to the smallest annotation around it, and annotations inside others stay inside. An annotation around nothing keeps its size and goes with the unwired operators.
+
+A whole network keeps its top-left corner. Named operators move to the nearest clear spot, and annotations stay where they are.
+
+A wire that changes rows right beside a docked GLSL TOP can't always miss its DATs, and wires between annotated groups that feed each other may cross a member: a group stays together even when that costs a crossing.
 
 ### `td_set_par`
 
@@ -247,6 +269,14 @@ With `Follow` on (the component's MCP page; on by default), each write brings it
 - It stops gliding the moment you pan, zoom or change network.
 
 Nothing is added to the scene, and reads, perform mode and work inside TouchDesigner's own networks never move the view.
+
+---
+
+## Annotate
+
+With `Annotate` on (the component's MCP page; on by default), `td_build` frames the groups an agent names in `annotate`. The server's instructions ask agents to put their notes there, as a short title and a line or two of body for each functional group, rather than in text DATs.
+
+Turn it off to keep agents' builds unframed: `td_build` then skips `annotate` and says so in its reply, and `td_health` reports `annotate: false`.
 
 ---
 

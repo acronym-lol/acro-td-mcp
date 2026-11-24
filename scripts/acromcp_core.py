@@ -17,6 +17,7 @@ import ipaddress
 import json
 import linecache
 import os
+import re
 import socket
 import tempfile
 import traceback
@@ -339,15 +340,26 @@ LAYOUT_GAP_Y = 40     # between operators in a column
 DOCK_GAP = 30         # from a host's bottom down to its docked row, as TouchDesigner places them
 DOCK_SPACE = 30       # between docked operators in that row
 STRAY_DOCK = 200      # a docked operator farther than this from its host's box is stray
+LANE = 24             # the height a wire passing through a column reserves there
+LANE_GAP = 20         # between a lane and the operators above and below it
+FRAME_PAD = 20        # between an annotation's edges and the operators it frames
+FRAME_TITLE = 30      # an annotation's title bar: its Titleheight, inside its box
+FRAME_LINE = 18       # a line of annotation body text at the default size (PROBES.md, Annotations)
+FRAME_CHAR = 6.5      # the width of a body character, a little over what TD draws
+FRAME_GREY = (0.45, 0.45, 0.45)  # the colour TD gives an annotation made in the editor
 
 
-def dock_offsets(docks):
+def dock_offsets(docks, host_w=0, side='right'):
     """
     Where docked operators go relative to their host's lower-left corner: a row under the
-    host, as TouchDesigner places a GLSL TOP's DATs (PROBES.md, Layout). `docks` is
-    [(id, width, height)]; returns {id: (dx, dy)}.
+    host. 'right' starts at the host's left edge and runs right, as TouchDesigner places a
+    GLSL TOP's DATs (PROBES.md, Layout); 'left' ends at the host's right edge instead, for
+    when a wire would cross the row the other way. `docks` is [(id, width, height)];
+    returns {id: (dx, dy)}.
     """
-    out, x = {}, 0
+    row_w = sum(w for _, w, _ in docks) + DOCK_SPACE * (len(docks) - 1) if docks else 0
+    x = 0 if side == 'right' else host_w - row_w
+    out = {}
     for did, w, h in docks:
         out[did] = (x, -DOCK_GAP - h)
         x += w + DOCK_SPACE
@@ -368,32 +380,137 @@ def _reading_order(node):
     return (-(node['y'] + node['h']), node['x'])
 
 
-def layout(nodes, edges, origin=(0, 0), gap_x=LAYOUT_GAP_X, gap_y=LAYOUT_GAP_Y, row_width=None):
+def wire_points(src, dst, k=0, nin=1, segs=16, sy=None, ey=None):
     """
-    Positions for a tidy network.
-
-    Wired operators form columns, left to right in wire order, each column ordered to cut
-    crossing wires, and each operator level with its inputs where there's room. Separate
-    wired groups stack downward; unwired operators fill rows under them. Docked operators
-    sit in a row under their host.
-
-    `nodes` is [{'id', 'w', 'h', 'x', 'y', 'docked': [{'id', 'w', 'h'}]}], with x and y the
-    current lower-left corner (used only to keep the existing reading order); `edges` is
-    [(from_id, to_id)]. Returns {id: (x, y)}, lower-left corners for every node and docked
-    operator, with the layout's top-left corner at `origin`.
+    A wire as TouchDesigner draws it, near enough: from the middle of the source box's
+    right edge to input k of nin on the target box's left edge (inputs spread evenly), a
+    cubic with level ends. Boxes are (x0, y0, x1, y1), y up; sy and ey override where the
+    ends are. Returns points along it.
     """
-    by_id = {n['id']: n for n in nodes}
+    sx = src[2]
+    sy = (src[1] + src[3]) / 2 if sy is None else sy
+    ex = dst[0]
+    ey = dst[3] - (dst[3] - dst[1]) * (k + 1) / (nin + 1) if ey is None else ey
+    d = max(abs(ex - sx) * 0.5, 40)
+    p = [(sx, sy), (sx + d, sy), (ex - d, ey), (ex, ey)]
+    pts = []
+    for i in range(segs + 1):
+        t = i / segs
+        a, b, c, e = (1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t ** 3
+        pts.append((a * p[0][0] + b * p[1][0] + c * p[2][0] + e * p[3][0],
+                    a * p[0][1] + b * p[1][1] + c * p[2][1] + e * p[3][1]))
+    return pts
+
+
+def _segment_hits(p, q, x0, y0, x1, y1):
+    """Does the segment p-q pass through the rectangle? (Liang-Barsky clipping.)"""
+    t0, t1 = 0.0, 1.0
+    dx, dy = q[0] - p[0], q[1] - p[1]
+    for pk, qk in ((-dx, p[0] - x0), (dx, x1 - p[0]), (-dy, p[1] - y0), (dy, y1 - p[1])):
+        if pk == 0:
+            if qk < 0:
+                return False
+        else:
+            t = qk / pk
+            if pk < 0:
+                t0 = max(t0, t)
+            else:
+                t1 = min(t1, t)
+            if t0 > t1:
+                return False
+    return True
+
+
+def wire_crosses(pts, box, extent=None):
+    """
+    Does a wire (points from wire_points) pass through a box (x0, y0, x1, y1)? Grazing an
+    edge doesn't count: the box is taken 3 units in. `extent` is the wire's own bounding
+    box, when the caller has it.
+    """
+    x0, y0, x1, y1 = box[0] + 3, box[1] + 3, box[2] - 3, box[3] - 3
+    if x0 >= x1 or y0 >= y1:
+        return False
+    if extent is None:
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        extent = (min(xs), min(ys), max(xs), max(ys))
+    if x1 < extent[0] or x0 > extent[2] or y1 < extent[1] or y0 > extent[3]:
+        return False
+    return any(_segment_hits(pts[i], pts[i + 1], x0, y0, x1, y1) for i in range(len(pts) - 1))
+
+
+def _edges_and_inputs(by_id, edges):
+    """preds/succs as [(id, input index)], and each node's input count."""
     preds = {i: [] for i in by_id}
     succs = {i: [] for i in by_id}
-    for a, b in edges:
-        if a in by_id and b in by_id and a != b and a not in preds[b]:
-            preds[b].append(a)
-            succs[a].append(b)
+    for e in edges:
+        a, b = e[0], e[1]
+        if a not in by_id or b not in by_id or a == b or any(p == a for p, _ in preds[b]):
+            continue
+        k = e[2] if len(e) > 2 and e[2] is not None else len(preds[b])
+        preds[b].append((a, k))
+        succs[a].append((b, k))
+    for i in by_id:
+        preds[i].sort(key=lambda pk: pk[1])
+    nin = {i: max([by_id[i].get('nin') or 0, 1] + [k + 1 for _, k in preds[i]]) for i in by_id}
+    return preds, succs, nin
+
+
+def wire_hits(nodes, edges, pos):
+    """
+    Wires that run over an operator: [(from, to, over)], one for each operator box a wire
+    crosses other than its own two ends, docked operators included. `nodes` and `edges` are
+    as for layout(); `pos` is {id: (x, y)}, lower-left corners, for nodes and docks.
+    """
+    by_id = {n['id']: n for n in nodes}
+    preds, _, nin = _edges_and_inputs(by_id, edges)
+    boxes = {}
+    for n in nodes:
+        x, y = pos[n['id']]
+        boxes[n['id']] = (x, y, x + n['w'], y + n['h'])
+        for d in n.get('docked') or []:
+            dx, dy = pos[d['id']]
+            boxes[d['id']] = (dx, dy, dx + d['w'], dy + d['h'])
+    hits = []
+    for b in by_id:
+        for a, k in preds[b]:
+            pts = wire_points(boxes[a], boxes[b], k, nin[b])
+            for other, box in boxes.items():
+                if other not in (a, b) and wire_crosses(pts, box):
+                    hits.append((a, b, other))
+    return hits
+
+
+def layout(nodes, edges, origin=(0, 0), gap_x=LAYOUT_GAP_X, gap_y=LAYOUT_GAP_Y, row_width=None):
+    """
+    Positions for a tidy network whose wires stay off operators.
+
+    Wired operators form columns in wire order. A source sits just left of what it feeds, a
+    wire that skips columns reserves a lane through each column it passes so nothing sits in
+    its way, and each operator lines up with the input whose wire is longest (a short wire can
+    bend in the gap between columns; a long one would cut across). Columns are ordered to cut
+    crossing wires. Then each operator picks its place in its column, and each docked row the
+    side of its host it runs to, by testing the wires' curves against every box. Separate wired
+    groups stack downward; unwired operators fill rows under them.
+
+    `nodes` is [{'id', 'w', 'h', 'x', 'y', 'nin', 'docked': [{'id', 'w', 'h', 'x'}]}]: x and y
+    are the current lower-left corner (they only keep the reading order), nin the number of
+    input connectors, and docked operators keep their left-to-right order when they have an x.
+    `edges` is [(from, to)] or [(from, to, input index)]. Returns {id: (x, y)}, lower-left
+    corners for every node and docked operator, with the layout's top-left corner at `origin`.
+    """
+    nodes = [dict(n) for n in nodes]
+    for n in nodes:
+        docks = n.get('docked') or []
+        if docks and all('x' in d for d in docks):
+            n['docked'] = sorted(docks, key=lambda d: d['x'])
+    by_id = {n['id']: n for n in nodes}
+    preds, succs, nin = _edges_and_inputs(by_id, edges)
     size = {i: _block(n) for i, n in by_id.items()}
     order = sorted(by_id, key=lambda i: _reading_order(by_id[i]))
 
     # Wired groups (connected components), top-most first
     groups, seen = [], set()
+    rank = {i: k for k, i in enumerate(order)}
     for start in order:
         if start in seen or not (preds[start] or succs[start]):
             continue
@@ -402,43 +519,138 @@ def layout(nodes, edges, origin=(0, 0), gap_x=LAYOUT_GAP_X, gap_y=LAYOUT_GAP_Y, 
         while stack:
             c = stack.pop()
             group.append(c)
-            for nb in preds[c] + succs[c]:
+            for nb, _ in preds[c] + succs[c]:
                 if nb not in seen:
                     seen.add(nb)
                     stack.append(nb)
-        groups.append(sorted(group, key=order.index))
+        groups.append(sorted(group, key=rank.get))
 
-    tops = {}  # id -> (left, top) of its block; tops go negative downward
+    slot = {}  # id -> (column left, column width, block top); tops go negative downward
     top = 0.0
     for group in groups:
-        placed, height = _layout_group(group, preds, succs, size, gap_x, gap_y)
-        for i, (x, t) in placed.items():
-            tops[i] = (x, top + t)
+        placed, height = _layout_group(group, by_id, preds, succs, nin, size, gap_x, gap_y)
+        for i, (x, w, t) in placed.items():
+            slot[i] = (x, w, top + t)
         top -= height + gap_y * 2
 
     loose = [i for i in order if not (preds[i] or succs[i])]
     if loose:
-        width = row_width or max([x + size[i][0] for i, (x, _) in tops.items()] + [1200])
+        width = row_width or max([x + w for x, w, _ in slot.values()] + [1200])
         x, row_h = 0.0, 0.0
         for i in loose:
             w, h = size[i]
             if x > 0 and x + w > width:
                 top -= row_h + gap_y
                 x, row_h = 0.0, 0.0
-            tops[i] = (x, top)
+            slot[i] = (x, w, top)
             x += w + gap_x
             row_h = max(row_h, h)
 
     ox, oy = origin
+    slot = {i: (ox + x, w, oy + t) for i, (x, w, t) in slot.items()}
+    choice = _refine(by_id, preds, nin, size, slot)
     out = {}
-    for i, (left, t) in tops.items():
-        n = by_id[i]
-        hx, hy = ox + left, oy + t - n['h']
-        out[i] = (int(round(hx)), int(round(hy)))
-        docks = [(d['id'], d['w'], d['h']) for d in n.get('docked') or []]
-        for did, (dx, dy) in dock_offsets(docks).items():
-            out[did] = (int(round(hx + dx)), int(round(hy + dy)))
+    for i in slot:
+        host, docks = _boxes(by_id[i], size[i], slot[i], *choice[i])
+        out[i] = (int(round(host[0])), int(round(host[1])))
+        for d, box in zip(by_id[i].get('docked') or [], docks):
+            out[d['id']] = (int(round(box[0])), int(round(box[1])))
     return out
+
+
+def _boxes(node, block, slot, align, side):
+    """A node's own box and its docked boxes, placed in its column slot: (host, [docks])."""
+    cx, cw, t = slot
+    bx = cx if align == 'left' else cx + cw - block[0]
+    hx = bx if side == 'right' else bx + block[0] - node['w']
+    hy = t - node['h']
+    docks = [(d['id'], d['w'], d['h']) for d in node.get('docked') or []]
+    offsets = dock_offsets(docks, node['w'], side)
+    host = (hx, hy, hx + node['w'], hy + node['h'])
+    return host, [(hx + offsets[i][0], hy + offsets[i][1], hx + offsets[i][0] + w, hy + offsets[i][1] + h)
+                  for i, w, h in docks]
+
+
+def _out_offset(node):
+    """How far below its top a node's output sits: the middle, or where a frame's wire leaves it."""
+    return node['out_y'] if node.get('out_y') is not None else node['h'] / 2
+
+
+def _in_offset(node, k, nin):
+    """How far below its top input k of nin sits: spread evenly, or where a frame's wire enters it."""
+    ports = node.get('in_y') or ()
+    return ports[k] if k < len(ports) else node['h'] * (k + 1) / (nin + 1)
+
+
+def _refine(by_id, preds, nin, size, slot):
+    """
+    Pick each node's place in its column (left or right, when it's narrower than the column)
+    and its docked row's side, keeping wires off boxes: a greedy pass over the nodes, each
+    taking the choice that crosses the fewest boxes. Returns {id: (align, side)}.
+    """
+    choice = {i: ('left', 'right') for i in slot}
+    options = {}
+    for i in slot:
+        if by_id[i].get('pin'):
+            continue
+        aligns = ['left', 'right'] if size[i][0] < slot[i][1] else ['left']
+        sides = ['right', 'left'] if by_id[i].get('docked') and size[i][0] > by_id[i]['w'] else ['right']
+        if len(aligns) * len(sides) > 1:
+            options[i] = [(a, s) for a in aligns for s in sides]
+    if not options:
+        return choice
+    edges = [(a, b, k) for b in slot for a, k in preds[b] if a in slot]
+    boxes = {i: _boxes(by_id[i], size[i], slot[i], *choice[i]) for i in slot}
+
+    def curve(e):
+        a, b, k = e
+        src, dst = boxes[a][0], boxes[b][0]
+        sy = src[3] - _out_offset(by_id[a])
+        pts = wire_points(src, dst, sy=sy, ey=dst[3] - _in_offset(by_id[b], k, nin[b]))
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        return pts, (min(xs), min(ys), max(xs), max(ys))
+
+    curves = {e: curve(e) for e in edges}
+    touching = {i: [e for e in edges if i in (e[0], e[1])] for i in options}
+
+    def cost(i):
+        """Boxes crossed by i's wires, plus i's boxes crossed by everyone else's."""
+        n = 0
+        mine = touching[i]
+        for e in mine:
+            pts, ext = curves[e]
+            for j, (host, docks) in boxes.items():
+                if j not in (e[0], e[1]) and wire_crosses(pts, host, ext):
+                    n += 1
+                n += sum(1 for box in docks if wire_crosses(pts, box, ext))
+        host, docks = boxes[i]
+        for e in edges:
+            if i in (e[0], e[1]):
+                continue
+            pts, ext = curves[e]
+            n += wire_crosses(pts, host, ext)
+            n += sum(1 for box in docks if wire_crosses(pts, box, ext))
+        return n
+
+    for _ in range(2):
+        changed = False
+        for i, opts in options.items():
+            best, best_cost = choice[i], None
+            for opt in opts:
+                boxes[i] = _boxes(by_id[i], size[i], slot[i], *opt)
+                for e in touching[i]:
+                    curves[e] = curve(e)
+                c = cost(i)
+                if best_cost is None or c < best_cost:
+                    best, best_cost = opt, c
+            changed = changed or best != choice[i]
+            choice[i] = best
+            boxes[i] = _boxes(by_id[i], size[i], slot[i], *best)
+            for e in touching[i]:
+                curves[e] = curve(e)
+        if not changed:
+            break
+    return choice
 
 
 def _layers(group, preds, succs):
@@ -463,39 +675,339 @@ def _layers(group, preds, succs):
     return layer
 
 
-def _layout_group(group, preds, succs, size, gap_x, gap_y):
-    """Columns for one wired group: returns ({id: (left, top)}, height)."""
-    layer = _layers(group, preds, succs)
+def _layout_group(group, by_id, preds, succs, nin, size, gap_x, gap_y):
+    """
+    Columns for one wired group: returns ({id: (column left, column width, block top)}, height).
+    A node with 'pin' stands for a wire to or from outside an annotation (layout_framed):
+    'left' ones stay in the first column and 'right' ones go past the last.
+    """
+    P = {i: [p for p, _ in preds[i]] for i in group}
+    S = {i: [s for s, _ in succs[i]] for i in group}
+    layer = _layers(group, P, S)
+    pin = {i: by_id[i].get('pin') for i in group}
+    free = [i for i in group if not pin[i]]
+    if any(p == 'left' for p in pin.values()) and any(layer[i] == 0 for i in free):
+        # Wires from outside come in at the left edge: a column of their own, ahead of everything
+        for i in free:
+            layer[i] += 1
+    last = max([layer[i] for i in free] or [0])
+    for i in group:
+        if pin[i] == 'left':
+            layer[i] = 0
+        elif pin[i] == 'right':
+            layer[i] = last + 1
+
+    # 1. A source, or a node with as many outputs as inputs, moves right next to what it
+    # feeds, so a feedback chain doesn't start at the far left with long wires
+    for i in sorted(free, key=lambda i: -layer[i]):
+        outs = [layer[s] for s in S[i]]
+        if outs and min(outs) > layer[i] + 1 and len(S[i]) >= len(P[i]):
+            layer[i] = min(outs) - 1
+
+    # 2. A wire that skips columns gets a lane in each column it passes: ('lane', a, b, n)
+    vp = {i: [] for i in group}  # inputs of each node or lane: [(from, input index, span of the wire)]
+    lanes = {}
+    for b in group:
+        for a, k in preds[b]:
+            if a not in layer:
+                continue
+            span = layer[b] - layer[a]
+            if span <= 1:
+                vp[b].append((a, k, 1))
+                continue
+            prev = a
+            for step in range(1, span):
+                lid = ('lane', a, b, step)
+                layer[lid] = layer[a] + step
+                lanes[lid] = (a, b)
+                vp[lid] = [(prev, 0, span)]
+                prev = lid
+            vp[b].append((prev, k, span))
+    vs = {i: [] for i in vp}
+    for i, ps in vp.items():
+        for p, k, span in ps:
+            vs[p].append((i, k, span))
+
     cols = [[] for _ in range(max(layer.values()) + 1)]
     for i in group:  # group is in reading order, the starting order in each column
         cols[layer[i]].append(i)
+    for lid in lanes:
+        cols[layer[lid]].append(lid)
 
     def rank():
         return {i: (k + 0.5) / len(col) for col in cols for k, i in enumerate(col)}
 
-    # Barycentre sweeps: order each column by where its inputs (then outputs) sit
+    def by_preds(r, i):
+        return sum(r[p] for p, _, _ in vp[i]) / len(vp[i]) if vp[i] else r[i]
+
+    def by_succs(r, i):
+        # What feeds a later input sorts a little lower
+        return sum(r[s] + 0.002 * k for s, k, _ in vs[i]) / len(vs[i]) if vs[i] else r[i]
+
+    def crossings():
+        pos = {i: k for col in cols for k, i in enumerate(col)}
+        n = 0
+        for c in range(1, len(cols)):
+            es = [(pos[p], pos[i], k) for i in cols[c] for p, k, _ in vp[i] if layer[p] == c - 1]
+            for x in range(len(es)):
+                for y in range(x + 1, len(es)):
+                    a, b = es[x], es[y]
+                    if a[1] == b[1]:
+                        n += (a[0] - b[0]) * (a[2] - b[2]) < 0
+                    else:
+                        n += (a[0] - b[0]) * (a[1] - b[1]) < 0
+        return n
+
+    # Barycentre sweeps, keeping the order with the fewest crossing wires
+    best = (crossings(), [list(c) for c in cols])
     for _ in range(4):
         for k in range(1, len(cols)):
             r = rank()
-            cols[k].sort(key=lambda i: sum(r[p] for p in preds[i]) / len(preds[i]) if preds[i] else r[i])
+            cols[k].sort(key=lambda i: (by_preds(r, i), by_succs(r, i)))
+        n = crossings()
+        if n < best[0]:
+            best = (n, [list(c) for c in cols])
         for k in range(len(cols) - 2, -1, -1):
             r = rank()
-            cols[k].sort(key=lambda i: sum(r[s] for s in succs[i]) / len(succs[i]) if succs[i] else r[i])
+            cols[k].sort(key=lambda i: (by_succs(r, i), by_preds(r, i)))
+        n = crossings()
+        if n <= best[0]:
+            best = (n, [list(c) for c in cols])
+    cols = best[1]
+    column = {i: c for c, col in enumerate(cols) for i in col}
 
-    placed, x, bottom = {}, 0.0, 0.0
+    def height(i):
+        return LANE if i in lanes else size[i][1]
+
+    def out_off(i):
+        return LANE / 2 if i in lanes else _out_offset(by_id[i])
+
+    def in_off(i, k):
+        return LANE / 2 if i in lanes else _in_offset(by_id[i], k, nin[i])
+
+    def gap(a, b):
+        return LANE_GAP if (a in lanes or b in lanes) else gap_y
+
+    # 3. Each node lines up with one input, longest wire first (then input 0); each node is
+    # lined up with by one output at most
+    align, taken = {}, set()
+    wanted = sorted(((i, p, k, span) for i in vp for p, k, span in vp[i]),
+                    key=lambda c: (-c[3], c[2], column[c[0]]))
+    for i, p, k, span in wanted:
+        if i not in align and p not in taken:
+            align[i] = (p, k)
+            taken.add(p)
+
+    # 4. Left to right: level with the aligned input, pushed down to clear the one above
+    t_of = {}
     for col in cols:
-        prev_bottom = None
+        prev = None
         for i in col:
-            w, h = size[i]
-            inputs = [placed[p][1] for p in preds[i] if p in placed]
-            t = sum(inputs) / len(inputs) if inputs else (0.0 if prev_bottom is None else prev_bottom - gap_y)
-            if prev_bottom is not None:
-                t = min(t, prev_bottom - gap_y)
-            placed[i] = (x, t)
-            prev_bottom = t - h
-            bottom = min(bottom, prev_bottom)
-        x += max(size[i][0] for i in col) + gap_x
-    return placed, -bottom
+            fed = [align[i]] if i in align else [(p, k) for p, k, _ in vp[i] if p in t_of][:1]
+            if fed and fed[0][0] in t_of:
+                p, k = fed[0]
+                t = t_of[p] - out_off(p) + in_off(i, k)
+            else:
+                t = 0.0 if prev is None else t_of[prev] - height(prev) - gap(prev, i)
+            if prev is not None:
+                t = min(t, t_of[prev] - height(prev) - gap(prev, i))
+            t_of[i] = t
+            prev = i
+
+    # 5. Right to left: a node whose aligned successor ended up lower follows it down,
+    # if its column has room below it
+    followers = {p: (i, k) for i, (p, k) in align.items()}
+    for _ in range(3):
+        moved = False
+        for c in range(len(cols) - 1, -1, -1):
+            col = cols[c]
+            for idx in range(len(col) - 1, -1, -1):
+                i = col[idx]
+                if i not in followers:
+                    continue
+                s, k = followers[i]
+                want = t_of[s] - in_off(s, k) + out_off(i)
+                if want >= t_of[i] - 0.5:
+                    continue
+                if idx + 1 < len(col):
+                    below = col[idx + 1]
+                    want = max(want, t_of[below] + gap(i, below) + height(i))
+                if want < t_of[i] - 0.5:
+                    t_of[i] = want
+                    moved = True
+        if not moved:
+            break
+
+    x, placed = 0.0, {}
+    for col in cols:
+        colw = max([0 if i in lanes else size[i][0] for i in col] + [0])
+        for i in col:
+            if i not in lanes:
+                placed[i] = (x, colw, t_of[i])
+        x += colw + gap_x
+    top = max(t_of.values())
+    bottom = min(t_of[i] - height(i) for i in t_of)
+    return {i: (x, w, t - top) for i, (x, w, t) in placed.items()}, top - bottom
+
+
+# Annotations ---------------------------------------------------------------------------------
+
+def frame_header(title, body, width, title_h=FRAME_TITLE):
+    """
+    The height an annotation needs above what it frames: its title bar, and its body text
+    wrapped to `width` (the body draws under the title, behind the operators).
+    """
+    per_line = max(int((width - 2 * FRAME_PAD) / FRAME_CHAR), 8)
+    lines = sum(max(1, -(-len(line) // per_line)) for line in (body or '').strip().splitlines())
+    return title_h + (lines * FRAME_LINE + 10 if lines else 0)
+
+
+def frame_width(title, content_w):
+    """Wide enough for what it frames, and for its title."""
+    return max(content_w + 2 * FRAME_PAD, len(title or '') * 8 + 60)
+
+
+def fit_frame(boxes, title='', body='', title_h=FRAME_TITLE):
+    """
+    An annotation's box around operator boxes [(x0, y0, x1, y1)], with room for its title
+    and body above them: (x, y, w, h), lower-left corner and size.
+    """
+    x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    x1, y1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
+    w = frame_width(title, x1 - x0)
+    header = frame_header(title, body, w, title_h)
+    return (int(x0 - FRAME_PAD), int(y0 - FRAME_PAD), int(w), int(y1 - y0 + header + 2 * FRAME_PAD))
+
+
+def annotation_name(title):
+    """The operator name td_build gives an annotation: annot_ and its title, so a re-run finds it."""
+    slug = re.sub(r'[^a-z0-9]+', '_', str(title).lower()).strip('_')[:32].rstrip('_')
+    return 'annot_' + (slug or 'note')
+
+
+def layout_framed(nodes, edges, frames, origin=(0, 0), gap_x=LAYOUT_GAP_X, gap_y=LAYOUT_GAP_Y, row_width=None):
+    """
+    layout() with annotations. Each frame's members are laid out together inside it, under
+    its title and body text; the frame then takes part in the layout around it as one block.
+    Frames can hold frames. A wire between a frame's members and the outside keeps a lane
+    through the frame, so it doesn't cross the members on its way.
+
+    `frames` is [{'id', 'members': [node or frame ids], 'title', 'body', 'title_h', 'x', 'y',
+    'w', 'h'}], x to h its current box (for the reading order, and the size of a frame with
+    no members, which stays as it is). Returns ({id: (x, y)} for nodes, docks and frames,
+    {frame id: (x, y, w, h)}).
+    """
+    by_id = {n['id']: n for n in nodes}
+    fr = {f['id']: f for f in frames}
+    parent = {}
+    for f in frames:
+        for m in f['members']:
+            if m in parent or m == f['id'] or (m not in by_id and m not in fr):
+                continue
+            up = f['id']  # a frame can't end up inside itself
+            while up is not None and up != m:
+                up = parent.get(up)
+            if up is None:
+                parent[m] = f['id']
+
+    def under(x, c):
+        """The direct child of container c (None: the whole network) that holds x, or None."""
+        while x is not None:
+            p = parent.get(x)
+            if p == c:
+                return x
+            x = p
+        return None
+
+    def depth(f):
+        d, up = 0, parent.get(f)
+        while up is not None:
+            d, up = d + 1, parent.get(up)
+        return d
+
+    kids = {c: [] for c in [None] + list(fr)}
+    for x in list(by_id) + list(fr):
+        kids[parent.get(x)].append(x)
+
+    # size: frame -> (w, h); rel: container -> {id: lower-left corner from its top-left};
+    # ports: frame -> {'in': {outside source: offset below its top}, 'out': {outside target: offset}}
+    size, rel, ports = {}, {}, {}
+    for c in sorted(fr, key=depth, reverse=True) + [None]:
+        if c is not None and not kids[c]:
+            size[c] = (fr[c]['w'], fr[c]['h'])
+            rel[c] = {}
+            ports[c] = {'in': {}, 'out': {}}
+            continue
+        level = []
+        for x in kids[c]:
+            if x in by_id:
+                level.append(by_id[x])
+            else:
+                f = fr[x]
+                level.append({'id': x, 'w': size[x][0], 'h': size[x][1], 'x': f.get('x', 0), 'y': f.get('y', 0),
+                              'in_y': list(ports[x]['in'].values()),
+                              'out_y': next(iter(ports[x]['out'].values()), None)})
+
+        def port(B, a, k):
+            """The input a wire from a takes on B: its own index on a node, its port on a frame."""
+            if B in by_id:
+                return k
+            return list(ports[B]['in']).index(a) if a in ports[B]['in'] else None
+
+        phantoms, level_edges = {}, []
+        for e in edges:
+            a, b = e[0], e[1]
+            k = e[2] if len(e) > 2 else None
+            A, B = under(a, c), under(b, c)
+            if A is not None and B is not None:
+                if A != B:
+                    level_edges.append((A, B, port(B, a, k)))
+            elif c is not None and B is not None and a in by_id:
+                pid = ('from', a)
+                phantoms.setdefault(pid, {'id': pid, 'w': 0, 'h': LANE, 'x': 0, 'y': 0, 'pin': 'left'})
+                level_edges.append((pid, B, port(B, a, k)))
+            elif c is not None and A is not None and b in by_id:
+                pid = ('to', b)
+                phantoms.setdefault(pid, {'id': pid, 'w': 0, 'h': LANE, 'x': 0, 'y': 0, 'pin': 'right'})
+                level_edges.append((A, pid, 0))
+        pos = layout(level + list(phantoms.values()), level_edges, (0, 0), gap_x, gap_y,
+                     row_width if c is None else None)
+        boxes = {}
+        for n in level:
+            x, y = pos[n['id']]
+            boxes[n['id']] = (x, y, x + n['w'], y + n['h'])
+            for d in n.get('docked') or []:
+                dx, dy = pos[d['id']]
+                boxes[d['id']] = (dx, dy, dx + d['w'], dy + d['h'])
+        if c is None:
+            rel[c] = {i: (b[0], b[1]) for i, b in boxes.items()}
+            continue
+        f = fr[c]
+        x0, y0 = min(b[0] for b in boxes.values()), min(b[1] for b in boxes.values())
+        x1, y1 = max(b[2] for b in boxes.values()), max(b[3] for b in boxes.values())
+        w = frame_width(f.get('title'), x1 - x0)
+        header = frame_header(f.get('title'), f.get('body'), w, f.get('title_h') or FRAME_TITLE)
+        size[c] = (int(w), int(y1 - y0 + header + 2 * FRAME_PAD))
+        # Relative to the frame's top-left corner, content starting under the header
+        rel[c] = {i: (b[0] - x0 + FRAME_PAD, b[1] - y1 - header - FRAME_PAD) for i, b in boxes.items()}
+        # Where wires to and from outside cross the frame's edges, top to bottom
+        top = y1 + header + FRAME_PAD
+        crossing = sorted(((top - pos[pid][1] - LANE / 2, pid) for pid in phantoms), key=lambda t: t[0])
+        ports[c] = {'in': {pid[1]: off for off, pid in crossing if pid[0] == 'from'},
+                    'out': {pid[1]: off for off, pid in crossing if pid[0] == 'to'}}
+
+    out, frame_boxes = {}, {}
+
+    def place(c, left, top):
+        for i, (dx, dy) in rel[c].items():
+            out[i] = (int(round(left + dx)), int(round(top + dy)))
+            if i in fr:
+                w, h = size[i]
+                frame_boxes[i] = (out[i][0], out[i][1], w, h)
+                place(i, out[i][0], out[i][1] + h)
+
+    place(None, origin[0], origin[1])
+    return out, frame_boxes
 
 
 def wire_order(ids, edges):

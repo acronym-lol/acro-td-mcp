@@ -10,7 +10,7 @@ import type { TD } from "./lib/td.ts";
 const guard = await liveGuard();
 const skip = guard.ok ? false : guard.reason;
 
-interface Box { name: string; x: number; y: number; w: number; h: number; dock: string | null; inputs: string[] }
+interface Box { name: string; type?: string; x: number; y: number; w: number; h: number; dock: string | null; inputs: string[] }
 
 describe("live: td_build and td_arrange", { skip }, () => {
   let td: TD;
@@ -24,7 +24,7 @@ describe("live: td_build and td_arrange", { skip }, () => {
   };
   /** Every operator in a network with its box, dock host and inputs, read directly from TD. */
   const boxes = (net: string) => td.eval<Box[]>(
-    `[{'name': c.name, 'x': c.nodeX, 'y': c.nodeY, 'w': c.nodeWidth, 'h': c.nodeHeight,
+    `[{'name': c.name, 'type': c.OPType, 'x': c.nodeX, 'y': c.nodeY, 'w': c.nodeWidth, 'h': c.nodeHeight,
        'dock': c.dock.name if c.dock else None, 'inputs': [i.name for i in c.inputs]} for c in op('${net}').children]`);
   const overlaps = (bs: Box[]) => {
     const found: string[] = [];
@@ -201,6 +201,98 @@ describe("live: td_build and td_arrange", { skip }, () => {
     assert.deepEqual(bs.find((b) => b.name === "keep")!.x, 0, "keep didn't move");
     const bad = await mcp.call("td_arrange", { path: net, ops: ["nope"] });
     assert.equal(bad.isError, true);
+  });
+
+  /** Each annotation in a network: its box, settings, and the operators TD says it encloses. */
+  const frames = (net: string) => td.eval<Array<{ name: string; x: number; y: number; w: number; h: number;
+    mode: string; title: string; body: string; encloses: string[] }>>(
+    `[{'name': a.name, 'x': a.nodeX, 'y': a.nodeY, 'w': a.nodeWidth, 'h': a.nodeHeight, 'mode': a.par.Mode.eval(),
+       'title': a.par.Titletext.eval(), 'body': a.par.Bodytext.eval(),
+       'encloses': sorted(o.name for o in a.enclosedOPs)} for a in op('${net}').children if a.OPType == 'annotateCOMP']`);
+  const hostsOf = async (net: string) => (await boxes(net)).filter((b) => !b.dock && b.type !== "annotateCOMP");
+
+  test("td_build frames each group with an annotation, in one undo step, and a re-run updates it", async () => {
+    const net = await fresh("b12");
+    const ops = [
+      { name: "noise1", type: "noiseTOP" },
+      { name: "level1", type: "levelTOP", inputs: ["noise1"] },
+      { name: "glsl1", type: "glslTOP", inputs: ["level1"] },
+      { name: "out1", type: "nullTOP", inputs: ["glsl1"] },
+    ];
+    const annotate = [
+      { title: "Source", body: "Noise, levelled. Period sets the scale.", ops: ["noise1", "level1"] },
+      { title: "Look", ops: ["glsl1", "out1"] },
+    ];
+    // Making an annotation ends TD's open undo block (PROBES.md, Annotations); still one step
+    const depth = await td.eval<number>("len(ui.undo.undoStack)");
+    const first = await call("td_build", { parent: net, ops, annotate });
+    assert.deepEqual(first.annotated, ["annot_source", "annot_look"]);
+    assert.equal(await td.eval<number>("len(ui.undo.undoStack)"), depth + 1);
+    await td.exec(`run("ui.undo.undo()", delayRef=op('/ui'), delayFrames=2)`);
+    await td.waitFrames(4);
+    assert.equal(await td.eval<number>(`len(op('${net}').children)`), 0, "one undo takes it all back");
+
+    const reply = await call("td_build", { parent: net, ops, annotate });
+    assert.equal(reply.check, undefined, JSON.stringify(reply.check));
+
+    const fs = Object.fromEntries((await frames(net)).map((f) => [f.name, f]));
+    assert.deepEqual(Object.keys(fs).sort(), ["annot_look", "annot_source"]);
+    assert.equal(fs.annot_source.mode, "annotate");
+    assert.equal(fs.annot_source.title, "Source");
+    assert.equal(fs.annot_source.body, "Noise, levelled. Period sets the scale.");
+    assert.deepEqual(fs.annot_source.encloses, ["level1", "noise1"]);
+    // The GLSL TOP's docked DATs sit inside its frame too
+    assert.ok(fs.annot_look.encloses.includes("glsl1") && fs.annot_look.encloses.includes("out1"),
+      JSON.stringify(fs.annot_look.encloses));
+    assert.ok(!fs.annot_look.encloses.includes("noise1"));
+    const [a, b] = [fs.annot_source, fs.annot_look];
+    assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, "frames don't overlap");
+    assert.deepEqual(overlaps(await hostsOf(net)), []);
+
+    const count = await td.eval<number>(`len(op('${net}').children)`);
+    const again = await call("td_build", { parent: net, ops, annotate: [{ title: "Source", body: "Changed.", ops: ["noise1", "level1"] }] });
+    assert.deepEqual(again.annotated, ["annot_source"]);
+    assert.equal(await td.eval<number>(`len(op('${net}').children)`), count, "nothing duplicated");
+    assert.equal((await frames(net)).find((f) => f.name === "annot_source")!.body, "Changed.");
+
+    const bad = await mcp.call("td_build", { parent: net, ops, annotate: [{ title: "X", ops: ["nosuch"] }] });
+    assert.equal(bad.isError, true);
+    assert.match(bad.text, /no operator nosuch/);
+  });
+
+  test("with Annotate off, td_build skips annotations and says so", async () => {
+    const net = await fresh("b13");
+    await td.exec("op('/AcroMCP').par.Annotate = False");
+    try {
+      const reply = await call("td_build", { parent: net, ops: [{ name: "n", type: "noiseTOP" }],
+        annotate: [{ title: "Noise", ops: ["n"] }] });
+      assert.match(reply.annotate, /skipped/);
+      assert.deepEqual(await frames(net), []);
+    } finally {
+      await td.exec("op('/AcroMCP').par.Annotate = True");
+    }
+  });
+
+  test("td_arrange keeps each annotation's operators inside it", async () => {
+    const net = await fresh("b14");
+    await td.exec(
+      `n = op('${net}')\n` +
+      `a = n.create(noiseTOP, 'a'); b = n.create(levelTOP, 'b'); c = n.create(nullTOP, 'c'); d = n.create(nullTOP, 'd')\n` +
+      `b.inputConnectors[0].connect(a); c.inputConnectors[0].connect(b); d.inputConnectors[0].connect(c)\n` +
+      `a.nodeX, a.nodeY = 0, 0; b.nodeX, b.nodeY = 200, 0; c.nodeX, c.nodeY = 2000, 900; d.nodeX, d.nodeY = 50, 300\n` +
+      `f = n.create(annotateCOMP, 'group'); f.name = 'group'\n` +
+      `f.par.Mode = 'annotate'; f.par.Titletext = 'Group'\n` +
+      `f.nodeX, f.nodeY, f.nodeWidth, f.nodeHeight = -50, -50, 450, 200`);
+    await td.waitFrames(2);
+    assert.deepEqual((await frames(net))[0].encloses, ["a", "b"]);
+    const reply = await call("td_arrange", { path: net });
+    assert.equal(reply.annotations, 1);
+    const [f] = await frames(net);
+    assert.deepEqual(f.encloses, ["a", "b"], "a and b still inside, c and d still outside");
+    assert.deepEqual(overlaps(await hostsOf(net)), []);
+    for (const h of (await hostsOf(net)).filter((h) => h.name === "c" || h.name === "d")) {
+      assert.ok(h.x + h.w <= f.x || f.x + f.w <= h.x || h.y + h.h <= f.y || f.y + f.h <= h.y, `${h.name} is clear of the frame`);
+    }
   });
 
   test("td_children filters by type and name, and wires come in signal order", async () => {

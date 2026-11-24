@@ -37,8 +37,8 @@ were earlier versions of these guides). So:
 | `td_children` | Operators under a path | `path?`, `depth?`, `type?`, `name?`, `tags?`, `wires?` |
 | `td_set_par` | Set parameters, as one undo step | `path`, `pars` |
 | `td_dat` | Read a DAT, or replace its text or a range, or find and replace | `path`, `range?`, `text?`, `find?`, `replace?` |
-| `td_build` | Create, set, wire and place a group of operators | `parent`, `ops` |
-| `td_arrange` | Tidy a network, or just some operators in it | `path`, `ops?` |
+| `td_build` | Create, set, wire and place a group of operators, framed by annotations | `parent`, `ops`, `annotate?` |
+| `td_arrange` | Tidy a network, or just some operators in it; annotations keep their groups | `path`, `ops?` |
 | `td_layout` | Children with positions and sizes; `space` finds a clear spot | `path?`, `space?` |
 | `td_view` | See any operator: a TOP's image, or another operator's viewer | `path`, `size?`, `delay_frames?`, `pulse?` |
 | `td_values` | Numbers: a TOP's mean, range and colour grid; CHOP stats; point counts; DAT rows | `path`, `grid?`, `compare_to?` |
@@ -68,13 +68,15 @@ were earlier versions of these guides). So:
 2. td_build(parent="/project1", ops=[
      {name: "noise1", type: "noiseTOP", pars: {resolutionw: 512, resolutionh: 512}},
      {name: "level1", type: "levelTOP", inputs: ["noise1"], pars: {opacity: 0.5}},
-     {name: "out1", type: "nullTOP", inputs: ["level1"]}])
+     {name: "out1", type: "nullTOP", inputs: ["level1"]}],
+   annotate=[{title: "Source", body: "Noise, levelled to half.", ops: ["noise1", "level1", "out1"]}])
 3. Read the reply's check: overlaps, new errors
 4. td_view(path="/project1/out1") or td_values(path="/project1/out1")
 ```
 
 `td_build` checks everything before changing anything, places the new operators tidily, and updates an operator
-that already exists with that name, so running it again is safe. `td_arrange` tidies afterwards.
+that already exists with that name, so running it again is safe. `td_arrange` tidies afterwards. Frame each
+functional group with `annotate`: notes go there, not in text DATs (patterns, section 13).
 
 ### Setting parameters
 

@@ -29,7 +29,8 @@ Traps:
 - Parameter names are the internal ones (resolutionw, not Resolution); menus take the item name. A wrong name gets the closest ones.
 - A GLSL compile failure is only a warning on the TOP, and a failing Python callback is a script error; td_errors reports both, with the compile log.
 - run(..., delayFrames=N) waits for the timeline to play; add delayRef=op('/ui') to run while it's paused. td_health shows whether it's playing.
-- Operators made in Python land at 0,0; td_build places what it makes, td_arrange tidies. Writes report overlaps and new errors.`;
+- Operators made in Python land at 0,0; td_build places what it makes, td_arrange tidies. Writes report overlaps and new errors.
+- Notes go in annotations, not text DATs: td_build's annotate frames each group (short title, a line of body).`;
 
 // Tool annotations. Hints only: clients may use them to decide what needs approval.
 const READS = { readOnlyHint: true } as const;
@@ -273,8 +274,8 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
     {
       title: "Build Operators",
       description:
-        "Create, set and wire operators in one call, placed tidily. Checked before anything changes; an " +
-        "existing operator with that name is updated, so re-running is safe.",
+        "Create, set and wire operators in one call, placed tidily. Checked before anything changes; " +
+        "existing names are updated, so re-running is safe.",
       inputSchema: {
         parent: z.string().describe("COMP to build in"),
         ops: z.array(z.object({
@@ -284,17 +285,24 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
           inputs: z.array(z.string().nullable()).optional().describe("In order; [] disconnects"),
           at: z.array(z.number()).optional().describe("[x, y]"),
         })),
+        annotate: z.array(z.object({
+          title: z.string(),
+          body: z.string().optional(),
+          ops: z.array(z.string()),
+        })).optional(),
       },
       annotations: WRITES,
     },
-    async ({ parent, ops }) => ok(await client.build(parent, ops))
+    async ({ parent, ops, annotate }) => ok(await client.build(parent, ops, { annotate }))
   );
 
   server.registerTool(
     "td_arrange",
     {
       title: "Arrange Network",
-      description: "Tidy a COMP's network, or just the named operators: wires left to right, no overlaps.",
+      description:
+        "Tidy a COMP's network, or just the named operators: wires left to right, clear of operators, " +
+        "annotations kept.",
       inputSchema: {
         path: z.string().describe("COMP path"),
         ops: z.array(z.string()).optional().describe("Only these"),

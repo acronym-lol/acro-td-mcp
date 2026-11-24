@@ -27,9 +27,17 @@ All notable changes to this project will be documented in this file.
   - New operators are laid out tidily, just right of whatever feeds them or in clear space, with docked DATs under their host.
   - If a setting fails, the rest is still built, and the failed call lists what to fix.
 - **New `td_arrange` tidies a network,** or just named operators in it:
-  - wired operators in columns left to right, ordered to cut crossing wires and level with their inputs;
-  - docked DATs back under their host;
-  - unwired operators in rows underneath.
+  - wired operators in columns left to right, each source just left of what it feeds;
+  - wires kept off operators: a wire that skips columns keeps a lane clear, long wires run straight, and each docked row runs to whichever side of its host keeps wires off it. On the trial networks, wires crossing docked DATs fell from 47 to 5 and wires crossing other operators from 114 to 0;
+  - docked DATs back under their host, in TouchDesigner's order;
+  - unwired operators in rows underneath;
+  - for a whole network, each annotation's operators together inside it, and the annotation resized around them.
+- **`td_build` frames groups with annotations** (`annotate`: a title, an optional body and colour, and the operators):
+  - each group is laid out together inside its annotation, which is sized for its title and body;
+  - a re-run with the same title updates it;
+  - the build stays one undo step, though making an annotation ends TouchDesigner's undo block.
+- **New `Annotate` toggle** on the MCP page, on by default. Off, `td_build` skips annotations and says so; `td_health` reports it.
+- **The instructions ask agents to put notes in annotations,** one per functional group, rather than in text DATs.
 - **Every write reports a check:** `td_execute`, `td_set_par`, `td_build` and `td_arrange` say when what they made or changed overlaps something, was left at 0,0, has a docked DAT far from its host, or has an error. New operators are cooked first, so their errors show at once.
 - **`td_children` filters** by type (`TOP`, `noiseTOP` or part of a name such as `glsl`) and by name pattern. With `wires` it lists each operator's inputs, in signal order.
 - **`td_layout` absorbs `td_bounds` and `td_find_empty`:** its list now includes each docked operator's host, and `space` finds a clear spot of a given size.

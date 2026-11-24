@@ -24,6 +24,7 @@ const ROUTE_CASES: Array<{ tool: string; args: Record<string, unknown>; route: s
   { tool: "td_editor", args: {}, route: "GET /api/editor" },
   { tool: "td_layout", args: { path: "/project1", space: [300, 200] }, route: "GET /api/layout", sent: { path: "/project1", space: "300,200" } },
   { tool: "td_build", args: { parent: "/p", ops: [{ name: "n1", type: "noiseTOP", pars: { period: 2, amp: { expr: "1" } }, inputs: [null] }] }, route: "POST /api/build", sent: { parent: "/p", ops: [{ name: "n1", type: "noiseTOP", pars: { period: 2, amp: { expr: "1" } }, inputs: [null] }] } },
+  { tool: "td_build", args: { parent: "/p", ops: [{ name: "n1" }], annotate: [{ title: "Noise", body: "Drives it", ops: ["n1"] }] }, route: "POST /api/build", sent: { parent: "/p", ops: [{ name: "n1" }], annotate: [{ title: "Noise", body: "Drives it", ops: ["n1"] }] } },
   { tool: "td_arrange", args: { path: "/p", ops: ["a", "b"] }, route: "POST /api/arrange", sent: { path: "/p", ops: ["a", "b"] } },
   { tool: "td_errors", args: { path: "/project1", recurse: false }, route: "GET /api/errors", sent: { path: "/project1", recurse: "false" } },
 ];

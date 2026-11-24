@@ -335,8 +335,30 @@ def __init__(self, ownerComp):
 
 ## 13. Annotations
 
-Annotations are `annotateCOMP`s. Their text is in the custom parameters `Titletext` and `Bodytext`, so read and set
-them with `td_op` and `td_set_par`. With `encloseops` on (the default), dragging one drags the operators inside it.
+Notes about a network go in annotations: framed boxes with a title and body text, readable in the editor at any
+zoom. Don't write README or notes text DATs; detail that belongs with the code goes in comments in the shader or
+script.
+
+**Frame each functional group as you build it**, with `td_build`'s `annotate`:
+
+```
+td_build(parent="/project1/fluid", ops=[...], annotate=[
+  {title: "Pressure solve", body: "Jacobi iterations on the divergence. Passes sets how many.",
+   ops: ["divergence", "pressure", "p_fb"]},
+  {title: "Display", ops: ["shade", "out1"]}])
+```
+
+- **Title:** two or three words for what the group does ("Velocity", "Dye advect", "Display").
+- **Body:** optional; a sentence or two on what it does and which parameters to touch. Leave it out when the title says it.
+- **One group per stage** of the signal flow, three to eight operators each. Every operator in one group at most.
+- A re-run with the same title updates the annotation (it's named `annot_<title>`), and `td_arrange` keeps each
+  annotation's operators inside it.
+- If the reply says annotations were skipped, the user has turned them off: don't make them another way.
+
+Annotations are `annotateCOMP`s. Their text is in the custom parameters `Titletext` and `Bodytext` (read and set them
+with `td_op` and `td_set_par`), and the colour in `Backcolorr/g/b`. Dragging one in the editor drags the operators
+inside it; moving one by script doesn't. Making one in Python ends the open undo block, so a `td_execute` that makes
+annotations becomes several undo steps: use `td_build`.
 
 ---
 

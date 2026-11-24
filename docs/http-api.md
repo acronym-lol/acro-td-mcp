@@ -136,13 +136,14 @@ Replies are compact JSON. A failure has a 4xx or 5xx status and an `error` (see 
 ```json
 {"status": "ok", "td_version": "099", "td_build": "2025.32820", "saved_build": "2025.32820",
  "project": "AcroCore.toe", "osName": "Windows", "fps_target": 60.0, "fps_now": 59.8,
- "playing": true, "perform_mode": false, "follow": true,
+ "playing": true, "perform_mode": false, "follow": true, "annotate": true,
  "samples_folder": "C:/Program Files/Derivative/TouchDesigner/Samples"}
 ```
 
 - **`saved_build`:** the build the open project was last saved with.
 - **`playing`:** whether the timeline is running. A paused timeline stops feedback, simulations and delayed `run()` calls.
 - **`samples_folder`:** where the MCP server looks for TouchDesigner's offline help.
+- **`annotate`:** whether `/api/build` makes the annotations it's asked for (the component's `Annotate` toggle).
 
 ---
 
@@ -358,15 +359,24 @@ Positions are lower-left corners, with y pointing up.
 - `at` (`[x, y]`), to place it yourself;
 - `comment`.
 
-The body can also take `"arrange": false`.
+The body can also take `"arrange": false`, and `annotate`:
 
-**Before anything changes,** every name, type (with the closest names for a typo) and input is checked. Inputs must be in the same network; bring others in with a Select TOP, CHOP, SOP or DAT.
+```json
+"annotate": [{"title": "Source", "body": "Noise, levelled to half.", "ops": ["noise1", "level1"],
+              "color": [0.3, 0.35, 0.45]}]
+```
 
-**An operator that exists** with the same name and type is updated, not duplicated, so running a build again is safe. One with another type is a `409`.
+Each entry makes or updates an annotation named `annot_` plus its title, framing `ops` (operators this build makes or ones already in the network; each in one annotation) with room for its title and body. `body` and `color` (`[r, g, b]`, 0 to 1) are optional; a new annotation gets TouchDesigner's grey.
 
-**Placement:** new operators are laid out left to right, beside whatever existing operator feeds them, or in clear space, with docked DATs under their host. Operators that already existed don't move.
+**Before anything changes,** every name, type (with the closest names for a typo), input and annotated operator is checked. Inputs must be in the same network; bring others in with a Select TOP, CHOP, SOP or DAT.
 
-**Reply:** `{"parent", "created", "updated", "check"}`. If a setting or wire fails, the rest is still built and the reply is a `422` that lists the failures and says that running the build again is safe.
+**An operator that exists** with the same name and type is updated, not duplicated, so running a build again is safe. One with another type is a `409`, as is an annotation title whose name an operator already has.
+
+**Placement:** new operators are laid out as `/api/arrange` does it, each annotation's new operators together inside it, beside whatever existing operator feeds them or in clear space, clear of other operators and annotations. Operators that already existed don't move. Each annotation is then sized around all its operators.
+
+**Reply:** `{"parent", "created", "updated", "annotated", "check"}`. With the `Annotate` toggle off, annotations are skipped and `annotate` says so. If a setting or wire fails, the rest is still built and the reply is a `422` that lists the failures and says that running the build again is safe.
+
+**Undo:** the build is one step. Making an annotation ends TouchDesigner's open undo block, so the build opens a spare nested level for each new one (PROBES.md, Annotations).
 
 ---
 
@@ -374,13 +384,19 @@ The body can also take `"arrange": false`.
 
 **Body:** `{"path": "/project1"}`, or with `"ops": ["a", "b"]` for just those operators.
 
-**The layout:**
-- Wired operators go in columns, left to right in wire order, ordered to cut crossing wires and level with their inputs.
+**The layout** (`acromcp_core.layout`) keeps wires off operators:
+- Wired operators go in columns, left to right in wire order, and a source sits just left of what it feeds.
+- A wire that skips columns keeps a lane clear through each column it passes.
+- Each operator lines up with the input whose wire is longest, then columns are ordered to cut crossing wires.
+- Each operator then picks its place in its column, and each docked row the side of its host it runs to, by testing the wires' curves against every box.
+- Docked DATs keep TouchDesigner's order (pixel, info, compute) in a row under their host.
 - Separate wired groups stack downward, and unwired operators fill rows underneath.
-- Docked DATs go in a row under their host, where TouchDesigner itself puts them.
-- A whole network keeps its top-left corner. Named operators move to the nearest clear spot.
 
-**Reply:** `{"path", "arranged", "size"}` and any `check`.
+**Annotations** (`acromcp_core.layout_framed`): for a whole network, each annotation's operators are laid out together inside it and it's resized around them. Membership is TouchDesigner's own (`enclosedBy`), the smallest annotation around each operator; an annotation inside another stays inside. Wires to and from outside keep lanes through the frame.
+
+A whole network keeps its top-left corner. Named operators move to the nearest clear spot, and annotations stay where they are.
+
+**Reply:** `{"path", "arranged", "size", "annotations"}` and any `check`.
 
 ---
 

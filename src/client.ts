@@ -246,6 +246,17 @@ export interface BuildOp {
   comment?: string;
 }
 
+/** An annotation td_build frames a group of operators with. */
+export interface BuildAnnotation {
+  title: string;
+  /** A line or two on what the group does. */
+  body?: string;
+  /** [r, g, b], each 0 to 1; TD's grey when left out. */
+  color?: number[];
+  /** The operators it frames, by name. */
+  ops: string[];
+}
+
 export interface ErrorEntry {
   path: string;
   name: string;
@@ -487,9 +498,14 @@ export class AcroMCPClient {
   }
 
   /** Create, set and wire operators in one call; see AcroMCP's _handleBuild. */
-  async build(parent: string, ops: BuildOp[], arrange?: boolean): Promise<Record<string, unknown>> {
+  async build(
+    parent: string,
+    ops: BuildOp[],
+    options: { annotate?: BuildAnnotation[]; arrange?: boolean } = {},
+  ): Promise<Record<string, unknown>> {
     const body: Record<string, unknown> = { parent, ops };
-    if (arrange !== undefined) body.arrange = arrange;
+    if (options.annotate?.length) body.annotate = options.annotate;
+    if (options.arrange !== undefined) body.arrange = options.arrange;
     return this.request("/api/build", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

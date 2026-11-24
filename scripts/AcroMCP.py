@@ -379,6 +379,7 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             'playing': bool(root.time.play),
             'perform_mode': bool(ui.performMode),
             'follow': self._followOn(),
+            'annotate': self._annotateOn(),
             'samples_folder': app.samplesFolder,
         })
 
@@ -1366,9 +1367,9 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
     # -------------------------------------------------------------------------
 
     def _ensureMcpPage(self):
-        """The MCP custom page: the Follow toggle (on by default) and Follow Time. Idempotent."""
+        """The MCP custom page: the Follow toggle (on by default), Follow Time, and Annotate (on). Idempotent."""
         comp = self.ownerComp
-        if hasattr(comp.par, 'Follow') and hasattr(comp.par, 'Followtime'):
+        if all(hasattr(comp.par, n) for n in ('Follow', 'Followtime', 'Annotate')):
             return
         page = next((p for p in comp.customPages if p.name == 'MCP'), None) or comp.appendCustomPage('MCP')
         if not hasattr(comp.par, 'Follow'):
@@ -1387,6 +1388,12 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             seconds.enableExpr = 'me.par.Follow'
             seconds.help = ('Seconds the network editor takes to glide to new work in the same network. '
                             '0 jumps straight there. Work in another network is always a cut.')
+        if not hasattr(comp.par, 'Annotate'):
+            annotate = page.appendToggle('Annotate', label='Annotate')[0]
+            annotate.default = True
+            annotate.val = True
+            annotate.help = ('Let td_build frame each group of operators it makes with an annotation: '
+                             'a title and a line or two on what the group does. Off, it skips them.')
 
     def _followOn(self):
         par = getattr(self.ownerComp.par, 'Follow', None)
@@ -1407,7 +1414,10 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
     def _scanEnd(self):
         """After a write: the operators it made, oldest first."""
         try:
-            return core.made_since(root.findChildren(includeUtility=True), self._highId)
+            made = core.made_since(root.findChildren(includeUtility=True), self._highId)
+            # TD builds a new annotation's own panel inside it; that isn't the write's work
+            inside = tuple(o.path + '/' for o in made if o.OPType == 'annotateCOMP')
+            return [o for o in made if not o.path.startswith(inside)] if inside else made
         except Exception:
             print(traceback.format_exc())
             return []
@@ -1539,10 +1549,13 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         return [c for c in net.children if c.OPType != 'annotateCOMP'
                 and (c.dock is None or c.dock.parent() != net)]
 
+    def _annotations(self, net):
+        return [c for c in net.children if c.OPType == 'annotateCOMP']
+
     def _findEmptyArea(self, base, w, h, start_x=0, start_y=0, margin=50, skip=()):
-        """A clear lower-left corner in `base` for a w x h block, ignoring the operators in `skip`."""
+        """A clear lower-left corner in `base` for a w x h block, clear of operators and annotations not in `skip`."""
         skip_ids = {o.id for o in skip}
-        others = [c for c in self._hosts(base) if c.id not in skip_ids]
+        others = [c for c in self._hosts(base) + self._annotations(base) if c.id not in skip_ids]
         return core.find_empty_area(core.get_all_bounds(others), w, h, start_x, start_y, margin)
 
     def _handleLayout(self, request, response):
@@ -1610,10 +1623,15 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         if not net.isCOMP:
             raise ApiError(400, f'{net.path} is a {net.OPType}; operators go inside a COMP')
         plan = self._planBuild(net, body.get('ops'))
+        frames = self._planAnnotate(net, body.get('annotate'), plan)
+        annotate_on = self._annotateOn()
+        if not annotate_on:
+            frames = []
 
         scanning = self._scanBegin()
         failed = []
-        with core.undo_block(ui.undo, self._undoName('td_build'), self._undoOn(body)):
+        spare = 0  # undo levels opened for annotations to use up (_makeAnnotation)
+        with core.undo_block(ui.undo, self._undoName('td_build'), self._undoOn(body)) as undoing:
             for step in plan:
                 if step['op'] is None:
                     step['op'] = net.create(step['type'], step['name'])
@@ -1632,8 +1650,22 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
                         failed.append(str(e))
                 if step['inputs'] is not None:
                     failed += self._wire(net, o, step['inputs'])
+            for frame in frames:
+                if frame['op'] is None and undoing:
+                    # Making an annotation ends the open undo block (TD's annotation sets
+                    # itself up in a block of its own): give it a nested level to end instead
+                    ui.undo.startBlock(self._undoName('td_build'))
+                    spare += 1
+                frame['op'] = self._makeAnnotation(net, frame)
             if body.get('arrange', True) is not False:
-                self._placeBuilt(net, plan)
+                self._placeBuilt(net, plan, frames)
+            self._fitAnnotations(net, frames)
+        for _ in range(spare):
+            # Close any level an annotation didn't use, should a TD build stop ending them
+            try:
+                ui.undo.endBlock()
+            except Exception:
+                break
         made = self._scanEnd() if scanning else []
         created = [s['name'] for s in plan if s['new']]
         updated = [s['name'] for s in plan if not s['new']]
@@ -1650,9 +1682,90 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             reply['created'] = created
         if updated:
             reply['updated'] = updated
+        if frames:
+            reply['annotated'] = [f['name'] for f in frames]
+        elif body.get('annotate') and not annotate_on:
+            reply['annotate'] = f'skipped: the Annotate toggle on {self.ownerComp.path} is off'
         if check:
             reply['check'] = check
         return self._jsonResponse(response, 200, reply)
+
+    def _annotateOn(self):
+        par = getattr(self.ownerComp.par, 'Annotate', None)
+        return par is None or bool(par.eval())
+
+    def _planAnnotate(self, net, specs, plan):
+        """
+        Check td_build's annotate entries before anything changes: a title, the operators to
+        frame (in this network, or made by this build), each in one annotation. Returns
+        [{'name', 'title', 'body', 'color', 'ops', 'op'}].
+        """
+        if not specs:
+            return []
+        if not isinstance(specs, list):
+            raise ApiError(400, '"annotate" must be a list of {"title", "ops"}')
+        built = {s['name'] for s in plan}
+        frames, framed = [], {}
+        for i, spec in enumerate(specs):
+            title = spec.get('title') if isinstance(spec, dict) else None
+            if not isinstance(title, str) or not title.strip():
+                raise ApiError(400, f'annotate[{i}] needs a "title"')
+            title = title.strip()
+            names = spec.get('ops')
+            if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
+                raise ApiError(400, f'annotate "{title}": "ops" must list the operators it frames, by name')
+            for n in names:
+                if n in framed:
+                    raise ApiError(400, f'{n} is in two annotations ("{framed[n]}" and "{title}"); '
+                                        'an operator goes in one')
+                framed[n] = title
+                if n not in built and (net.op(n) is None or net.op(n).OPType == 'annotateCOMP'):
+                    alike = core.closest(n, [c.name for c in self._hosts(net)] + sorted(built))
+                    raise ApiError(404, f'annotate "{title}": no operator {n} in {net.path}.'
+                                        + (f" Closest: {', '.join(alike)}." if alike else ''))
+            name = core.annotation_name(title)
+            existing = net.op(name)
+            if name in built or (existing is not None and existing.OPType != 'annotateCOMP'):
+                raise ApiError(409, f'annotate "{title}" would be named {name}, which an operator already has. '
+                                    'Pick another title.')
+            if any(f['name'] == name for f in frames):
+                raise ApiError(400, f'Two annotations would be named {name}; give them different titles')
+            color = spec.get('color')
+            if color is not None and not (isinstance(color, list) and len(color) == 3 and all(
+                    isinstance(v, (int, float)) and 0 <= v <= 1 for v in color)):
+                raise ApiError(400, f'annotate "{title}": "color" is [r, g, b], each 0 to 1')
+            body = spec.get('body')
+            frames.append({'name': name, 'title': title, 'body': None if body is None else str(body),
+                           'color': color, 'ops': names, 'op': existing})
+        return frames
+
+    def _makeAnnotation(self, net, frame):
+        """Make the annotation, or update the one a previous run made, with its title, body and colour."""
+        o = frame['op']
+        new = o is None
+        if new:
+            o = net.create(annotateCOMP, frame['name'])
+            if o.name != frame['name']:
+                o.name = frame['name']  # TD names a new annotation annotate1, ...; renaming sticks
+        o.par.Mode = 'annotate'
+        o.par.Titletext = frame['title']
+        if frame['body'] is not None:
+            o.par.Bodytext = frame['body']
+        color = frame['color'] or (core.FRAME_GREY if new else None)
+        if color:
+            o.par.Backcolorr, o.par.Backcolorg, o.par.Backcolorb = color
+        return o
+
+    def _fitAnnotations(self, net, frames):
+        """Size each annotation around the operators it frames, wherever they are."""
+        for frame in frames:
+            boxes = []
+            for n in frame['ops']:
+                b = core.get_bounds(net.op(n))
+                boxes.append((b['x'], b['y'], b['x'] + b['width'], b['y'] + b['height']))
+            o = frame['op']
+            x, y, w, h = core.fit_frame(boxes, frame['title'], str(o.par.Bodytext.eval()), int(o.par.Titleheight.eval()))
+            o.nodeX, o.nodeY, o.nodeWidth, o.nodeHeight = x, y, w, h
 
     def _planBuild(self, net, specs):
         """Check every operator spec before anything changes: names, types, positions and inputs."""
@@ -1783,14 +1896,24 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
                 conn.disconnect()
         return failed
 
-    def _placeBuilt(self, net, plan):
-        """Put what a build made somewhere tidy; what already existed stays where it is."""
+    def _placeBuilt(self, net, plan, frames=()):
+        """
+        Put what a build made somewhere tidy, each annotation's new operators together;
+        what already existed stays where it is.
+        """
         for step in plan:
             if step['at'] is not None:
                 self._moveTo(step['op'], int(step['at'][0]), int(step['at'][1]))
         fresh = [s['op'] for s in plan if s['new'] and s['at'] is None]
-        if fresh:
-            self._arrange(net, fresh, near_inputs=True)
+        if not fresh:
+            return
+        made = {s['name']: s['op'] for s in plan if s['new'] and s['at'] is None}
+        groups = []
+        for frame in frames:
+            members = [made[n] for n in frame['ops'] if n in made]
+            if members:
+                groups.append((frame['op'], members))
+        self._arrange(net, fresh, near_inputs=True, frames=groups)
 
     def _moveTo(self, o, x, y):
         """Move an operator, taking its docked operators along (a script move alone leaves them behind)."""
@@ -1799,24 +1922,88 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         for d in o.docked:
             d.nodeX, d.nodeY = d.nodeX + dx, d.nodeY + dy
 
-    def _arrange(self, net, hosts, near_inputs=False, avoid_others=True):
+    def _layoutNode(self, o, net):
+        """An operator as core.layout() takes it."""
+        # Inputs spread over the wired ones: inputConnectors also counts spares (a GLSL TOP
+        # with one wire has 3), which would tilt every wire into a multi-input operator
+        wired = [k + 1 for k, c in enumerate(o.inputConnectors) if c.connections]
+        return {'id': o.id, 'x': o.nodeX, 'y': o.nodeY, 'w': o.nodeWidth, 'h': o.nodeHeight,
+                'nin': max(wired or [1]),
+                'docked': [{'id': d.id, 'w': d.nodeWidth, 'h': d.nodeHeight, 'x': d.nodeX}
+                           for d in o.docked if d.parent() == net]}
+
+    def _wiresInto(self, o):
+        """(from id, to id, input index) for each wired input of o."""
+        out = []
+        for k, conn in enumerate(o.inputConnectors):
+            if conn.connections:
+                out.append((conn.connections[0].owner.id, o.id, k))
+        return out
+
+    def _frameSpec(self, a, member_ids):
+        """An annotation as core.layout_framed() takes it."""
+        p = a.par
+        return {'id': a.id, 'members': member_ids, 'title': str(p.Titletext.eval()), 'body': str(p.Bodytext.eval()),
+                'title_h': int(p.Titleheight.eval()),
+                'x': a.nodeX, 'y': a.nodeY, 'w': a.nodeWidth, 'h': a.nodeHeight}
+
+    def _enclosing(self, o):
+        """The annotations around o, as TouchDesigner sees it."""
+        try:
+            found = o.enclosedBy
+            return list((found() if callable(found) else found) or [])
+        except Exception:
+            return []
+
+    def _framesOf(self, net, hosts):
         """
-        Lay out `hosts` (and their docked operators) tidily. With near_inputs, the group goes
-        just right of the operators that feed it; otherwise it keeps its current top-left
-        corner. With avoid_others, it then moves to the nearest spot clear of everything else.
+        The annotations in `net`, each with what it directly frames: [(annotation, [members])].
+        An operator belongs to the smallest annotation around it, and an annotation inside a
+        bigger one to the smallest one around it.
+        """
+        annots = self._annotations(net)
+        if not annots:
+            return []
+        area = lambda a: (a.nodeWidth * a.nodeHeight, a.id)
+        members = {a.id: [] for a in annots}
+        for o in hosts:
+            around = [a for a in self._enclosing(o) if a.id in members]
+            if around:
+                members[min(around, key=area).id].append(o)
+        for a in annots:
+            around = [b for b in annots if b is not a and area(b) > area(a)
+                      and b.nodeX <= a.nodeX and b.nodeY <= a.nodeY
+                      and b.nodeX + b.nodeWidth >= a.nodeX + a.nodeWidth
+                      and b.nodeY + b.nodeHeight >= a.nodeY + a.nodeHeight]
+            if around:
+                members[min(around, key=area).id].append(a)
+        return [(a, members[a.id]) for a in annots]
+
+    def _arrange(self, net, hosts, near_inputs=False, avoid_others=True, frames=()):
+        """
+        Lay out `hosts` (and their docked operators) tidily. `frames` is [(annotation, [members])]:
+        each annotation's members (hosts, or annotations also in `frames`) are laid out together
+        inside it, and it's resized around them. With near_inputs, the group goes just right of
+        the operators that feed it; otherwise it keeps its current top-left corner. With
+        avoid_others, it then moves to the nearest spot clear of everything else.
         Returns the group's [width, height].
         """
         ids = {o.id for o in hosts}
-        docked_of = {o.id: [d for d in o.docked if d.parent() == net] for o in hosts}
-        nodes = [{'id': o.id, 'x': o.nodeX, 'y': o.nodeY, 'w': o.nodeWidth, 'h': o.nodeHeight,
-                  'docked': [{'id': d.id, 'w': d.nodeWidth, 'h': d.nodeHeight} for d in docked_of[o.id]]}
-                 for o in hosts]
-        edges = [(i.id, o.id) for o in hosts for i in o.inputs if i is not None and i.id in ids]
-        pos = core.layout(nodes, edges)  # top-left corner at (0, 0)
-        sizes = {o.id: (o.nodeWidth, o.nodeHeight) for o in hosts}
+        nodes = [self._layoutNode(o, net) for o in hosts]
+        edges = [e for o in hosts for e in self._wiresInto(o) if e[0] in ids]
+        annots = [a for a, _ in frames]
+        if frames:
+            specs = [self._frameSpec(a, [m.id for m in members]) for a, members in frames]
+            pos, boxes = core.layout_framed(nodes, edges, specs)  # top-left corner at (0, 0)
+        else:
+            pos, boxes = core.layout(nodes, edges), {}
+        sizes = {}
         for o in hosts:
-            for d in docked_of[o.id]:
+            sizes[o.id] = (o.nodeWidth, o.nodeHeight)
+            for d in o.docked:
                 sizes[d.id] = (d.nodeWidth, d.nodeHeight)
+        for i, (_, _, w, h) in boxes.items():
+            sizes[i] = (w, h)
         width = max(x + sizes[i][0] for i, (x, _) in pos.items())
         height = -min(y for _, y in pos.values())
 
@@ -1825,18 +2012,21 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             left = max(f.nodeX + f.nodeWidth for f in feeders) + core.LAYOUT_GAP_X
             top = max(f.nodeY + f.nodeHeight for f in feeders)
         elif near_inputs:
-            left, top = self._findEmptyArea(net, width, height, skip=hosts)
+            left, top = self._findEmptyArea(net, width, height, skip=list(hosts) + annots)
             top += height
         else:
-            boxes = [core.get_bounds(o) for o in hosts]
-            left = min(b['x'] for b in boxes)
-            top = max(b['y'] + b['height'] for b in boxes)
+            now = [core.get_bounds(o) for o in list(hosts) + annots]
+            left = min(b['x'] for b in now)
+            top = max(b['y'] + b['height'] for b in now)
         if avoid_others:
-            left, bottom = self._findEmptyArea(net, width, height, left, top - height, margin=40, skip=hosts)
+            left, bottom = self._findEmptyArea(net, width, height, left, top - height, margin=40,
+                                               skip=list(hosts) + annots)
             top = bottom + height
         for i, (x, y) in pos.items():
             o = op(i)
             o.nodeX, o.nodeY = int(left + x), int(top + y)
+            if i in boxes:
+                o.nodeWidth, o.nodeHeight = boxes[i][2], boxes[i][3]
         return [int(width), int(height)]
 
     def _handleArrange(self, request, response):
@@ -1862,11 +2052,16 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
                                            if alike else '.'))
                 chosen.append(o)
             hosts = chosen
-        if not hosts:
+        # The whole network keeps each annotation's operators together inside it; named
+        # operators move on their own and annotations stay where they are
+        frames = [] if names else self._framesOf(net, hosts)
+        if not hosts and not frames:
             return self._jsonResponse(response, 200, {'path': net.path, 'arranged': 0})
         with core.undo_block(ui.undo, self._undoName('td_arrange'), self._undoOn(body)):
-            size = self._arrange(net, hosts, avoid_others=bool(names))
+            size = self._arrange(net, hosts, avoid_others=bool(names), frames=frames)
         reply = {'path': net.path, 'arranged': len(hosts), 'size': size}
+        if frames:
+            reply['annotations'] = len(frames)
         check = self._afterWrite([], moved=hosts)
         if check:
             reply['check'] = check
