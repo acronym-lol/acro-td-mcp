@@ -14,7 +14,7 @@
  */
 
 import { spawn, execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,8 +40,18 @@ const { values: opts } = parseArgs({
     // The user's own default (Opus at xhigh); pass --effort "" to use the CLI default
     effort: { type: "string", default: "xhigh" },
     validate: { type: "boolean", default: false },
+    // Head-to-head: a JSON file {"name": "<server name>", "config": <mcpServers entry>} for another
+    // MCP server. The agent gets only that server; AcroMCP stays in the scene to set up and judge.
+    "mcp-server": { type: "string" },
+    // A folder copied into the agent's workspace: a server's own CLAUDE.md, .claude/rules and
+    // .claude/skills, as its makers set it up. The agent then also gets the Skill tool.
+    kit: { type: "string" },
   },
 });
+
+const OTHER: { name: string; config: Record<string, unknown> } | null =
+  opts["mcp-server"] ? JSON.parse(readFileSync(opts["mcp-server"], "utf-8")) : null;
+const SERVER_NAME = OTHER?.name ?? "acro-td-mcp";
 
 interface Spec {
   id: string;          // folder name, e.g. T09-fabric-pops
@@ -110,6 +120,7 @@ function cleanEnv(): NodeJS.ProcessEnv {
 async function runAgent(spec: Spec, prompt: string, port: number, logPath: string): Promise<Transcript> {
   // A workspace with nothing in it, so no project CLAUDE.md or settings load
   const work = mkdtempSync(join(tmpdir(), "acro-td-trial-"));
+  if (opts.kit) cpSync(opts.kit, work, { recursive: true });
   // The server sees a registry holding only the test TouchDesigner
   const regDir = join(work, "registry");
   mkdirSync(regDir);
@@ -117,7 +128,7 @@ async function runAgent(spec: Spec, prompt: string, port: number, logPath: strin
   writeFileSync(join(regDir, "acro-td-mcp-instances.json"), JSON.stringify({ instances }));
   const mcpPath = join(work, "mcp.json");
   writeFileSync(mcpPath, JSON.stringify({
-    mcpServers: {
+    mcpServers: OTHER ? { [OTHER.name]: OTHER.config } : {
       "acro-td-mcp": {
         type: "stdio",
         command: process.execPath,
@@ -130,15 +141,18 @@ async function runAgent(spec: Spec, prompt: string, port: number, logPath: strin
   const args = [
     "-p", "--output-format", "stream-json", "--verbose",
     "--strict-mcp-config", "--mcp-config", mcpPath,
-    "--tools", "Read",
-    "--allowedTools", "mcp__acro-td-mcp,Read",
+    "--tools", opts.kit ? "Read,Skill" : "Read",
+    "--allowedTools", `mcp__${SERVER_NAME},Read${opts.kit ? ",Skill" : ""}`,
     "--setting-sources", "project",
     // --setting-sources doesn't keep out ~/.claude/CLAUDE.md, and --safe-mode drops the MCP server too.
     // Without this, the baseline agents followed it and wrote notes into the user's vault through td_execute.
+    // A kit's own CLAUDE.md sits at the workspace root, so only ~/.claude/CLAUDE.md is kept out then.
     // Auto memory off too: it made a memory folder in ~/.claude/projects for every run, and the T12 agent
     // spent a call trying to read a MEMORY.md.
-    "--settings", JSON.stringify({ claudeMdExcludes: ["**/CLAUDE.md"], autoMemoryEnabled: false }),
-    "--disable-slash-commands",
+    "--settings", JSON.stringify({
+      claudeMdExcludes: [opts.kit ? "**/.claude/CLAUDE.md" : "**/CLAUDE.md"], autoMemoryEnabled: false,
+    }),
+    ...(opts.kit ? [] : ["--disable-slash-commands"]),
     "--no-session-persistence",
     "--max-budget-usd", String(spec.budgetUsd),
     "--model", opts.model!,
@@ -176,13 +190,13 @@ async function runAgent(spec: Spec, prompt: string, port: number, logPath: strin
       let ev: any;
       try { ev = JSON.parse(line); } catch { continue; }
       if (ev.type === "system" && ev.subtype === "init") {
-        const server = (ev.mcp_servers ?? []).find((s: any) => s.name === "acro-td-mcp");
+        const server = (ev.mcp_servers ?? []).find((s: any) => s.name === SERVER_NAME);
         t.ok = server?.status === "connected";
         if (!t.ok) console.log(`    MCP server status: ${server?.status ?? "missing"}`);
       } else if (ev.type === "assistant") {
         for (const c of ev.message?.content ?? []) {
           if (c.type !== "tool_use") continue;
-          const name = String(c.name).replace(/^mcp__acro-td-mcp__/, "");
+          const name = String(c.name).replace(`mcp__${SERVER_NAME}__`, "");
           t.toolCalls++;
           t.byTool[name] = (t.byTool[name] ?? 0) + 1;
         }
@@ -309,7 +323,7 @@ async function runOnce(td: TD, port: number, spec: Spec, index: number, run: num
   if (!toeUnchanged) console.log("    AcroCore.toe changed on disk: the project was saved during the run");
 
   const summary = {
-    runId, trial: spec.id, run, label: opts.label, model: opts.model, effort: opts.effort, ...meta, root, passed, verdict, transcript: { ...t, finalText: t.finalText.slice(0, 2000) },
+    runId, trial: spec.id, run, label: opts.label, server: SERVER_NAME, model: opts.model, effort: opts.effort, ...meta, root, passed, verdict, transcript: { ...t, finalText: t.finalText.slice(0, 2000) },
     tidy, problems, leakage, toeUnchanged,
   };
   appendFileSync(join(RESULTS_DIR, "summary.jsonl"), JSON.stringify(summary) + "\n");
@@ -350,6 +364,8 @@ const meta = {
 if (!existsSync(RESULTS_MD)) throw new Error("RESULTS.md is missing");
 
 await td.call(MEASURE, "ensureTrials()", "measure.py");
+// AcroMCP's Follow would move the network editor during setup and checks; the other server has its own
+if (OTHER) await td.exec("op('/AcroMCP').par.Follow = False");
 const allSpecs = readdirSync(SPECS_DIR).filter((d) => /^T\d\d-/.test(d)).sort();
 
 if (opts.validate) {

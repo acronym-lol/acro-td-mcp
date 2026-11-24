@@ -10,6 +10,11 @@
  *   4. It runs this checkout's AcroMCP: var('ACRO_TD_MCP') is this module, and
  *      the extension DAT's text matches scripts/AcroMCP.py.
  * Nothing else is ever sent a request.
+ *
+ * ACRO_TD_TRIAL_PROJECT=<folder> points the guard at a copy of this checkout instead
+ * (the head-to-head trials run other MCP servers in a copy, so nothing they write can
+ * reach the repo). Conditions 1–3 then apply to that folder, var('ACRO_TD_MCP') must be
+ * the copy's module, and its AcroMCP text must still match this checkout's files.
  */
 
 import { readFileSync } from "node:fs";
@@ -35,10 +40,12 @@ async function check(): Promise<Guard> {
     return { ok: false, reason: "set ACRO_TD_LIVE=1 to run live tests (needs scripts/dev/td-test.ps1)" };
   }
 
-  const root = normalizePath(CHECKOUT_ROOT);
+  const projectDir = process.env.ACRO_TD_TRIAL_PROJECT ? resolve(process.env.ACRO_TD_TRIAL_PROJECT) : CHECKOUT_ROOT;
+  const moduleDir = resolve(projectDir, "modules", "acro-td-mcp");
+  const root = normalizePath(projectDir);
   const matches = readRegistry(defaultRegistryPath()).filter((i) => normalizePath(i.project_path) === root);
   if (matches.length !== 1) {
-    return { ok: false, reason: `expected exactly one TouchDesigner with project folder ${CHECKOUT_ROOT}, found ${matches.length}. Start one with scripts/dev/td-test.ps1` };
+    return { ok: false, reason: `expected exactly one TouchDesigner with project folder ${projectDir}, found ${matches.length}. Start one with its scripts/dev/td-test.ps1` };
   }
   const instance = matches[0];
   if (!instance.token) return { ok: false, reason: "that TouchDesigner's registry entry has no token" };
@@ -52,8 +59,8 @@ async function check(): Promise<Guard> {
     }
 
     const mcpVar = await td.eval<string>("var('ACRO_TD_MCP')");
-    if (normalizePath(resolve(mcpVar)) !== normalizePath(MODULE_DIR)) {
-      return { ok: false, reason: `that TouchDesigner loads AcroMCP from ${mcpVar}, not ${MODULE_DIR}` };
+    if (normalizePath(resolve(mcpVar)) !== normalizePath(moduleDir)) {
+      return { ok: false, reason: `that TouchDesigner loads AcroMCP from ${mcpVar}, not ${moduleDir}` };
     }
 
     const local = sha256(readFileSync(resolve(MODULE_DIR, "scripts", "AcroMCP.py"), "utf-8"));

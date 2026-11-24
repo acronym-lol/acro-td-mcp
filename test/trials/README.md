@@ -31,6 +31,9 @@ Each run spends real model usage: `spec.json` caps each one with `--max-budget-u
 
 T09 to T12 are open-ended. Their checks are a floor, not a judgement of quality: look at the result in the scene.
 T11 and T12 filter a fixed input, loaded fresh beside the trial each run: `fluid.tox` and `fabric.tox` in their spec folders are copies of what the T10 and T09 agents built on 2026-11-20 (the fluid's `reset_exec` made relative). Their first rows in RESULTS.md, from 2026-11-21, filtered those builds in place.
+Since the head-to-head (2026-11-23), setup also adds a `run_every_frame` Execute DAT to the input, which cooks its
+output every frame. Before that the input advanced only when something read it, so whether it moved depended on
+which network the editor showed: on 2025.33230 the T11 check saw the fluid frozen.
 
 ## How a run works
 
@@ -56,6 +59,56 @@ per run is appended to `RESULTS.md`.
 hand as a fail, restart the test TouchDesigner, and finish the set with `--from`, for example
 `--only T11 --runs 3 --from 3`. A GPU timeout shows as a "Vulkan Device Error" dialog: TouchDesigner stops answering
 but still looks alive to Windows, and pressing OK leaves it hung, so end the process (it's never saved anyway).
+
+## Head-to-head with other MCP servers
+
+The same trials can run through another TouchDesigner MCP server. AcroMCP stays in the scene to set up and judge
+each run, but the agent gets only the other server:
+
+```
+ACRO_TD_LIVE=1 ACRO_TD_TRIAL_PROJECT=C:\path\to\copy node test/trials/run.ts --runs 1 --label h2h-tdmcp \
+  --mcp-server C:\path\to\server.json --kit C:\path\to\kit
+```
+
+- **A copy of this checkout, outside the repo,** holds the other server, so nothing it writes (Embody exports
+  components to files) can reach the repo. Start it with the copy's own `scripts/dev/td-test.ps1`, which points every
+  `ACRO_TD_*` variable at the copy. `ACRO_TD_TRIAL_PROJECT` points the guard at it, and the guard still requires the
+  copy's AcroMCP to match this checkout's files.
+- **`--mcp-server`** names a JSON file `{"name": "<server key>", "config": <an mcpServers entry>}`. Tool names become
+  `mcp__<server key>__*`.
+- **`--kit`** is a folder copied into the agent's workspace: the server's own `CLAUDE.md`, `.claude/rules` and
+  `.claude/skills`, as its makers set it up. The agent then also gets the Skill tool, and only `~/.claude/CLAUDE.md`
+  is excluded.
+- AcroMCP's Follow is turned off in that scene, since the other server moves the editor itself.
+- Keep the server's other defaults, and say which you changed.
+
+### Results (2026-11-23, TD 2025.33230, Opus 5.5 at xhigh, one run each)
+
+| | AcroMCP (this branch) | TDMCP 1.1.58 | Envoy (Embody 6.3.8) |
+| --- | --- | --- | --- |
+| Passed | 11 of 12 | 10 of 12 (7 before the check fixes) | 11 of 12 (10 before) |
+| Total cost | $12.22 | $18.74 | $24.20 |
+| Total time | 44 min | 45 min | 47 min |
+| Input tokens, cache included | 18.8M | 37.3M | 50.0M |
+| T01–T08 medians | 11 calls, $0.11, 23 s | 11 calls, $0.27, 31 s | 11 calls, $0.52, 37 s |
+| Bytes the model reads at connect | 7,589 (18 tools) | 43,272 (26 tools, 9.2 KB of instructions) | 83,782 (70 tools) |
+
+- **Fails:**
+  - **All three servers** failed T12, the toon filter, on its ink-line test, so that check likely needs recalibrating.
+  - **TDMCP** also failed T11, on glyph contrast.
+- **Same setup for all three:**
+  - The same scene, model and checks.
+  - Each competitor gets its own kit: TDMCP's 19 skills, and Envoy's generated `CLAUDE.md`, `AGENTS.md`, rules and skills.
+- **Settings changed from the shipped defaults:**
+  - **TDMCP:** OAuth off and the server turned on, as its docs describe for a silent local client.
+  - **Envoy:** connected over its direct HTTP route, not its stdio bridge, whose `launch_td` would start the newest installed TouchDesigner (here an alpha).
+- **Checks fixed after the first competitor runs,** because each was narrower than its prompt. The fixes apply to every server:
+  - **T04:** added annotations no longer count as changed operators.
+  - **T02 and T04:** annotations no longer count as overlaps. Envoy's Embot mascot is drawn from them.
+  - **T06:** tz is judged by its rate, so a Speed CHOP counts.
+  - **T08:** the synced file moved into the project folder. TDMCP refuses by design to edit one outside it.
+- **Which results changed:** TDMCP's T04 and Envoy's T02 were re-judged from their saved networks. TDMCP's T06 and T08 were run again, as run 2.
+- **One run each:** the pass counts are within run-to-run noise. The cost gap is consistent, though: ours was the cheapest on 11 of the 12 trials.
 
 ## Writing a trial
 

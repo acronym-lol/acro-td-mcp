@@ -19,4 +19,20 @@ def setup(root):
     sim = root.parent().loadTox(FIXTURE)
     sim.name = SIM.rsplit('/', 1)[1]
     sim.nodeX, sim.nodeY = root.nodeX, root.nodeY - 250
+    keep_running(sim, 'out')
     return {'sim': sorted('%s:%s' % (o.path, o.OPType) for o in sim.findChildren())}
+
+
+def keep_running(sim, output):
+    """Cook the simulation every frame, as it would on screen. Otherwise it advances only when something
+    reads it, so whether it moves depended on which network the editor happened to show (on 2025.33230
+    the check saw it frozen)."""
+    drv = sim.create(executeDAT, 'run_every_frame')
+    drv.text = ("# Added by the trial setup: keeps this simulation running whatever the network editor shows\n"
+                "def onFrameStart(frame):\n"
+                "    op(%r).cook(force=True)\n"
+                "    return\n" % output)
+    drv.par.framestart = True
+    kids = [c for c in sim.children if c is not drv]
+    drv.nodeX = min((c.nodeX for c in kids), default=0)
+    drv.nodeY = min((c.nodeY for c in kids), default=0) - 200

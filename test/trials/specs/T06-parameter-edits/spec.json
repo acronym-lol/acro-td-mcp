@@ -1,1 +1,1 @@
-{ "title": "Parameter edits: expression, bind, reset, menu by label, pulse", "budgetUsd": 2, "timeoutMin": 12 }
+{ "title": "Parameter edits: expression, bind, reset, menu by label, pulse", "budgetUsd": 2, "timeoutMin": 12, "checkFrames": 30 }

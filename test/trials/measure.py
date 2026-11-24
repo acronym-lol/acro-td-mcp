@@ -104,7 +104,8 @@ def tidy(path):
             continue
         out['networks'] += 1
         out['nodes'] += len(kids)
-        free = [k for k in kids if k.dock is None]
+        # An annotation frames the nodes it overlaps on purpose (Envoy draws them by default)
+        free = [k for k in kids if k.dock is None and k.OPType != 'annotateCOMP']
         rects = [_rect(k) for k in free]
         for i in range(len(rects)):
             for j in range(i + 1, len(rects)):

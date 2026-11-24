@@ -67,7 +67,8 @@ def check(root, store):
     errs = (root.errors(recurse=True) + root.scriptErrors(recurse=True)).strip()
     if errs:
         notes.append('errors: ' + errs[:200])
-    kids = [k for k in root.children if k.dock is None]
+    # Annotations overlap what they frame on purpose (Envoy's Embot mascot is drawn from them by default)
+    kids = [k for k in root.children if k.dock is None and k.OPType != 'annotateCOMP']
     overlaps = sum(1 for i, a in enumerate(kids) for b in kids[i + 1:]
                    if a.nodeX < b.nodeX + b.nodeWidth and b.nodeX < a.nodeX + a.nodeWidth
                    and a.nodeY < b.nodeY + b.nodeHeight and b.nodeY < a.nodeY + a.nodeHeight)

@@ -1,7 +1,10 @@
-"""A text DAT synced to a file in the temp folder, with the old host name in four places."""
+"""A text DAT synced to a file inside the project folder, with the old host name in four places.
+
+The file lives in this module's gitignored test/trials/results/files/. Until 2026-11-23 it was in the
+temp folder, outside the project, which TDMCP refuses to edit by design: a real project's synced files
+normally sit inside it."""
 
 import os
-import tempfile
 
 CONTENT = '''# Show control settings
 PRIMARY = 'old-host.local'
@@ -13,7 +16,7 @@ TIMEOUT = 5
 
 
 def setup(root):
-    folder = os.path.join(tempfile.gettempdir(), 'acro-td-trials', 'T08')
+    folder = os.path.join(os.environ['ACRO_TD_MCP'], 'test', 'trials', 'results', 'files', 'T08')
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, 'settings.py').replace('\\', '/')
     with open(path, 'w', newline='\n') as f:

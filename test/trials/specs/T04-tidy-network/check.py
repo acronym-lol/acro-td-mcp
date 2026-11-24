@@ -1,5 +1,12 @@
 """Pass: the same operators and wires, nothing overlapping, every wire running left
-to right, and the docked DATs still docked and next to their host."""
+to right, and the docked DATs still docked and next to their host.
+
+Annotations an agent adds to group nodes don't change what the network does, and they
+overlap the nodes they frame on purpose, so they're left out of both checks."""
+
+
+def _ops(root):
+    return [o for o in root.children if o.OPType != 'annotateCOMP']
 
 
 def _wires(root):
@@ -13,7 +20,7 @@ def _wires(root):
 
 def check(root, store):
     notes = []
-    names = sorted(o.name for o in root.children)
+    names = sorted(o.name for o in _ops(root))
     if names != store['names']:
         notes.append('operators changed: %s' % sorted(set(names) ^ set(store['names'])))
     wires = _wires(root)
@@ -29,7 +36,7 @@ def check(root, store):
         dist = ((d.nodeCenterX - h.nodeCenterX) ** 2 + (d.nodeCenterY - h.nodeCenterY) ** 2) ** 0.5
         if dist > 400:
             notes.append('%s is %d units from %s' % (dat, dist, host))
-    free = [k for k in root.children if k.dock is None]
+    free = [k for k in _ops(root) if k.dock is None]
     overlaps = sum(1 for i, a in enumerate(free) for b in free[i + 1:]
                    if a.nodeX < b.nodeX + b.nodeWidth and b.nodeX < a.nodeX + a.nodeWidth
                    and a.nodeY < b.nodeY + b.nodeHeight and b.nodeY < a.nodeY + a.nodeHeight)
