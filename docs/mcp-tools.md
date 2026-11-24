@@ -185,7 +185,9 @@ Create, set and wire a group of operators in one call and one undo step.
 
 - Each annotation is named `annot_` plus its title (`annot_pressure_solve`), so a re-run updates it.
 - Its operators are laid out together inside it, and it's sized around them with room for its title and body.
-- `ops` can name operators the build makes or ones already in the network. An operator goes in one annotation.
+- An annotation's `ops` can name operators the build makes or ones already in the network. An operator goes in one annotation. To frame only existing operators, leave out the build's own `ops`.
+- If an annotation's operators are spread out, so its box would cover another annotation or an operator it doesn't frame, they're gathered together into clear space. The rest of the network stays where it is, and the reply lists them under `gathered`.
+- The annotation remembers what it frames, and `td_arrange` keeps exactly those operators inside it.
 - `color` (`[r, g, b]`, 0 to 1) is optional; new ones get TouchDesigner's grey.
 - With **Annotate** off (the component's MCP page), annotations are skipped and the reply says so.
 
@@ -202,11 +204,14 @@ Tidy a component's network (`path`), or just the operators named in `ops`.
 - Docked DATs go under their host in TouchDesigner's order, running right as TouchDesigner places them, or left when that keeps a wire off them.
 - Unwired operators go in rows underneath.
 
-**Annotations:** a whole network keeps each annotation's operators together inside it, and resizes it around them. An operator belongs to the smallest annotation around it, and annotations inside others stay inside. An annotation around nothing keeps its size and goes with the unwired operators.
+**Annotations:** a whole network keeps each annotation's operators together inside it, and resizes it around them.
+- An annotation `td_build` made frames exactly the operators `td_build` gave it, even if its box has since been stretched over others.
+- Any other annotation frames what's inside it: each operator goes to the smallest one around it, and annotations inside others stay inside.
+- An annotation around nothing keeps its size and goes with the unwired operators.
 
 A whole network keeps its top-left corner. Named operators move to the nearest clear spot, and annotations stay where they are.
 
-A wire that changes rows right beside a docked GLSL TOP can't always miss its DATs, and wires between annotated groups that feed each other may cross a member: a group stays together even when that costs a crossing.
+A wire that changes rows right beside a docked GLSL TOP can't always miss its DATs. Wires between annotated groups may cross a member, most of all when one operator feeds several operators in another group: a group stays together even when that costs a crossing.
 
 ### `td_set_par`
 

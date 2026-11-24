@@ -571,9 +571,15 @@ def _boxes(node, block, slot, align, side):
                   for i, w, h in docks]
 
 
-def _out_offset(node):
-    """How far below its top a node's output sits: the middle, or where a frame's wire leaves it."""
-    return node['out_y'] if node.get('out_y') is not None else node['h'] / 2
+def _out_offset(node, target=None):
+    """
+    How far below its top a node's output to `target` sits: the middle, or for a frame
+    ('out_y' is {target: offset}) where the wire to that target leaves it.
+    """
+    out = node.get('out_y')
+    if isinstance(out, dict):
+        return out[target] if target in out else next(iter(out.values()), node['h'] / 2)
+    return out if out is not None else node['h'] / 2
 
 
 def _in_offset(node, k, nin):
@@ -605,7 +611,7 @@ def _refine(by_id, preds, nin, size, slot):
     def curve(e):
         a, b, k = e
         src, dst = boxes[a][0], boxes[b][0]
-        sy = src[3] - _out_offset(by_id[a])
+        sy = src[3] - _out_offset(by_id[a], b)
         pts = wire_points(src, dst, sy=sy, ey=dst[3] - _in_offset(by_id[b], k, nin[b]))
         xs, ys = [p[0] for p in pts], [p[1] for p in pts]
         return pts, (min(xs), min(ys), max(xs), max(ys))
@@ -779,8 +785,15 @@ def _layout_group(group, by_id, preds, succs, nin, size, gap_x, gap_y):
     def height(i):
         return LANE if i in lanes else size[i][1]
 
-    def out_off(i):
-        return LANE / 2 if i in lanes else _out_offset(by_id[i])
+    def out_off(i, to=None):
+        """Where i's output to `to` (a node, or the first lane on the way to one) sits below its top."""
+        if i in lanes:
+            return LANE / 2
+        return _out_offset(by_id[i], lanes[to][1] if to in lanes else to)
+
+    def out_port(p, i):
+        """The output of p that i takes: frames have one per target, nodes just one."""
+        return out_off(p, i) if p not in lanes and isinstance(by_id[p].get('out_y'), dict) else None
 
     def in_off(i, k):
         return LANE / 2 if i in lanes else _in_offset(by_id[i], k, nin[i])
@@ -788,15 +801,22 @@ def _layout_group(group, by_id, preds, succs, nin, size, gap_x, gap_y):
     def gap(a, b):
         return LANE_GAP if (a in lanes or b in lanes) else gap_y
 
-    # 3. Each node lines up with one input, longest wire first (then input 0); each node is
-    # lined up with by one output at most
+    # 3. Each node lines up with one input, longest wire first (then input 0); each output
+    # is lined up with once at most
     align, taken = {}, set()
+
+    def weight(i, p):
+        """How many wires the link from p to i stands for (more than one between annotations)."""
+        target = lanes[i][1] if i in lanes else i
+        source = lanes[p][0] if p in lanes else p
+        return (by_id[target].get('weights') or {}).get(source, 1)
+
     wanted = sorted(((i, p, k, span) for i in vp for p, k, span in vp[i]),
-                    key=lambda c: (-c[3], c[2], column[c[0]]))
+                    key=lambda c: (-c[3], -weight(c[0], c[1]), c[2], column[c[0]]))
     for i, p, k, span in wanted:
-        if i not in align and p not in taken:
+        if i not in align and (p, out_port(p, i)) not in taken:
             align[i] = (p, k)
-            taken.add(p)
+            taken.add((p, out_port(p, i)))
 
     # 4. Left to right: level with the aligned input, pushed down to clear the one above
     t_of = {}
@@ -806,7 +826,7 @@ def _layout_group(group, by_id, preds, succs, nin, size, gap_x, gap_y):
             fed = [align[i]] if i in align else [(p, k) for p, k, _ in vp[i] if p in t_of][:1]
             if fed and fed[0][0] in t_of:
                 p, k = fed[0]
-                t = t_of[p] - out_off(p) + in_off(i, k)
+                t = t_of[p] - out_off(p, i) + in_off(i, k)
             else:
                 t = 0.0 if prev is None else t_of[prev] - height(prev) - gap(prev, i)
             if prev is not None:
@@ -816,7 +836,12 @@ def _layout_group(group, by_id, preds, succs, nin, size, gap_x, gap_y):
 
     # 5. Right to left: a node whose aligned successor ended up lower follows it down,
     # if its column has room below it
-    followers = {p: (i, k) for i, (p, k) in align.items()}
+    followers = {}
+    for i, (p, k) in align.items():
+        # A frame lined up with by several follows the one that carries the most wires
+        # (then the first claim: the longest wire)
+        if p not in followers or weight(i, p) > weight(followers[p][0], p):
+            followers[p] = (i, k)
     for _ in range(3):
         moved = False
         for c in range(len(cols) - 1, -1, -1):
@@ -826,7 +851,7 @@ def _layout_group(group, by_id, preds, succs, nin, size, gap_x, gap_y):
                 if i not in followers:
                     continue
                 s, k = followers[i]
-                want = t_of[s] - in_off(s, k) + out_off(i)
+                want = t_of[s] - in_off(s, k) + out_off(i, s)
                 if want >= t_of[i] - 0.5:
                     continue
                 if idx + 1 < len(col):
@@ -945,8 +970,11 @@ def layout_framed(nodes, edges, frames, origin=(0, 0), gap_x=LAYOUT_GAP_X, gap_y
             else:
                 f = fr[x]
                 level.append({'id': x, 'w': size[x][0], 'h': size[x][1], 'x': f.get('x', 0), 'y': f.get('y', 0),
-                              'in_y': list(ports[x]['in'].values()),
-                              'out_y': next(iter(ports[x]['out'].values()), None)})
+                              'in_y': list(ports[x]['in'].values()), 'out_y': {}})
+                for b, off in ports[x]['out'].items():
+                    # Keyed by what the wire goes to at this level: a node, a frame, or the way out of c
+                    target = under(b, c)
+                    level[-1]['out_y'].setdefault(target if target is not None else ('to', b), off)
 
         def port(B, a, k):
             """The input a wire from a takes on B: its own index on a node, its port on a frame."""
@@ -970,6 +998,14 @@ def layout_framed(nodes, edges, frames, origin=(0, 0), gap_x=LAYOUT_GAP_X, gap_y
                 pid = ('to', b)
                 phantoms.setdefault(pid, {'id': pid, 'w': 0, 'h': LANE, 'x': 0, 'y': 0, 'pin': 'right'})
                 level_edges.append((A, pid, 0))
+        # A frame lines up first with whatever sends it the most wires
+        weights = {}
+        for e in edges:
+            A, B = under(e[0], c), under(e[1], c)
+            if A is not None and B is not None and A != B:
+                weights.setdefault(B, {})
+                weights[B][A] = weights[B].get(A, 0) + 1
+        level = [dict(n, weights=weights[n['id']]) if n['id'] in weights else n for n in level]
         pos = layout(level + list(phantoms.values()), level_edges, (0, 0), gap_x, gap_y,
                      row_width if c is None else None)
         boxes = {}

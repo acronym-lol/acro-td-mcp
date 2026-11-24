@@ -43492,7 +43492,7 @@ function createServer(client, options = {}) {
           pars: external_exports.record(external_exports.string(), external_exports.unknown()).optional().describe("Values, or {expr} or {bind}"),
           inputs: external_exports.array(external_exports.string().nullable()).optional().describe("In order; [] disconnects"),
           at: external_exports.array(external_exports.number()).optional().describe("[x, y]")
-        })),
+        })).optional(),
         annotate: external_exports.array(external_exports.object({
           title: external_exports.string(),
           body: external_exports.string().optional(),
@@ -43501,7 +43501,7 @@ function createServer(client, options = {}) {
       },
       annotations: WRITES
     },
-    async ({ parent, ops, annotate }) => ok(await client.build(parent, ops, { annotate }))
+    async ({ parent, ops, annotate }) => ok(await client.build(parent, ops ?? [], { annotate }))
   );
   server.registerTool(
     "td_arrange",

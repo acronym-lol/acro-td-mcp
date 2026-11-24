@@ -34,7 +34,9 @@ All notable changes to this project will be documented in this file.
   - for a whole network, each annotation's operators together inside it, and the annotation resized around them.
 - **`td_build` frames groups with annotations** (`annotate`: a title, an optional body and colour, and the operators):
   - each group is laid out together inside its annotation, which is sized for its title and body;
-  - a re-run with the same title updates it;
+  - a re-run with the same title updates it, and `ops` can be left out to frame operators that already exist;
+  - operators that are spread out when they're framed are gathered together into clear space;
+  - the annotation remembers what it frames, so `td_arrange` keeps exactly those operators inside it;
   - the build stays one undo step, though making an annotation ends TouchDesigner's undo block.
 - **New `Annotate` toggle** on the MCP page, on by default. Off, `td_build` skips annotations and says so; `td_health` reports it.
 - **The instructions ask agents to put notes in annotations,** one per functional group, rather than in text DATs.

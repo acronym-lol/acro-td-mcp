@@ -1622,7 +1622,9 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         net = self._op(body.get('parent') or '/', 'parent')
         if not net.isCOMP:
             raise ApiError(400, f'{net.path} is a {net.OPType}; operators go inside a COMP')
-        plan = self._planBuild(net, body.get('ops'))
+        # Framing operators that already exist needs no "ops"
+        ops = body.get('ops')
+        plan = [] if not ops and body.get('annotate') else self._planBuild(net, ops)
         frames = self._planAnnotate(net, body.get('annotate'), plan)
         annotate_on = self._annotateOn()
         if not annotate_on:
@@ -1657,9 +1659,11 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
                     ui.undo.startBlock(self._undoName('td_build'))
                     spare += 1
                 frame['op'] = self._makeAnnotation(net, frame)
-            if body.get('arrange', True) is not False:
+            arrange = body.get('arrange', True) is not False
+            if arrange:
                 self._placeBuilt(net, plan, frames)
             self._fitAnnotations(net, frames)
+            gathered, regrouped = self._gather(net, self._crowdedFrames(net, frames)) if arrange else ([], [])
         for _ in range(spare):
             # Close any level an annotation didn't use, should a TD build stop ending them
             try:
@@ -1669,8 +1673,10 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         made = self._scanEnd() if scanning else []
         created = [s['name'] for s in plan if s['new']]
         updated = [s['name'] for s in plan if not s['new']]
-        check = self._afterWrite(made, [s['op'] for s in plan if not s['new'] and s['at'] is None],
-                                 [s['op'] for s in plan if not s['new'] and s['at'] is not None])
+        moved = [s['op'] for s in plan if not s['new'] and s['at'] is not None]
+        moved += [o for o in regrouped if o not in moved and o not in made]
+        check = self._afterWrite(made, [s['op'] for s in plan if not s['new'] and s['at'] is None and s['op'] not in moved],
+                                 moved)
         if failed:
             done = ', '.join(filter(None, [
                 f"created {', '.join(created)}" if created else '',
@@ -1684,7 +1690,10 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             reply['updated'] = updated
         if frames:
             reply['annotated'] = [f['name'] for f in frames]
-        elif body.get('annotate') and not annotate_on:
+        if gathered:
+            # Their operators were spread out, so they were moved together into clear space
+            reply['gathered'] = gathered
+        if not frames and body.get('annotate') and not annotate_on:
             reply['annotate'] = f'skipped: the Annotate toggle on {self.ownerComp.path} is off'
         if check:
             reply['check'] = check
@@ -1754,7 +1763,61 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         color = frame['color'] or (core.FRAME_GREY if new else None)
         if color:
             o.par.Backcolorr, o.par.Backcolorg, o.par.Backcolorb = color
+        # Remember what it frames, so td_arrange keeps this group however the frames sit;
+        # an operator moving here leaves any other annotation's list
+        names = list(frame['ops'])
+        for other in self._annotations(net):
+            if other.id != o.id and other.fetch(self.FRAMED_KEY, None, search=False):
+                rest = [n for n in other.fetch(self.FRAMED_KEY) if n not in names]
+                other.store(self.FRAMED_KEY, rest)
+        o.store(self.FRAMED_KEY, names)
         return o
+
+    # Storage key on an annotation td_build made: the names of the operators it frames
+    FRAMED_KEY = 'acromcp_framed'
+
+    def _crowdedFrames(self, net, frames):
+        """The annotations whose fitted box covers another annotation or an operator it doesn't frame."""
+        hit = lambda a, b: a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+        crowded = []
+        for frame in frames:
+            o = frame['op']
+            box = (o.nodeX, o.nodeY, o.nodeX + o.nodeWidth, o.nodeY + o.nodeHeight)
+            mine = set()
+            for n in frame['ops']:
+                m = net.op(n)
+                mine.add(m.id)
+                if m.dock is not None:
+                    mine.add(m.dock.id)
+            others = [a for a in self._annotations(net) if a.id != o.id]
+            others += [h for h in self._hosts(net) if h.id not in mine]
+            for x in others:
+                b = core.get_bounds(x)
+                if hit(box, (b['x'], b['y'], b['x'] + b['width'], b['y'] + b['height'])):
+                    crowded.append(frame)
+                    break
+        return crowded
+
+    def _gather(self, net, frames):
+        """
+        Lay out each of these annotations' operators together inside it, and move the group to
+        clear space near where they were; the rest of the network stays put. For operators that
+        were spread out before they were annotated. Returns (annotation names, operators moved).
+        """
+        if not frames:
+            return [], []
+        groups, hosts = [], []
+        for frame in frames:
+            members = []
+            for n in frame['ops']:
+                o = net.op(n)
+                host = o.dock if o.dock is not None and o.dock.parent() == net else o
+                if host not in members and host not in hosts:
+                    members.append(host)
+            hosts += members
+            groups.append((frame['op'], members))
+        self._arrange(net, hosts, avoid_others=True, frames=groups)
+        return [f['name'] for f in frames], hosts
 
     def _fitAnnotations(self, net, frames):
         """Size each annotation around the operators it frames, wherever they are."""
@@ -1772,7 +1835,7 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         import re
         import td
         if not isinstance(specs, list) or not specs:
-            raise ApiError(400, '"ops" must be a non-empty list of operators')
+            raise ApiError(400, '"ops" must be a non-empty list of operators (or leave it out and give "annotate")')
         plan, names = [], set()
         for i, spec in enumerate(specs):
             if not isinstance(spec, dict):
@@ -1958,20 +2021,35 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
     def _framesOf(self, net, hosts):
         """
         The annotations in `net`, each with what it directly frames: [(annotation, [members])].
-        An operator belongs to the smallest annotation around it, and an annotation inside a
-        bigger one to the smallest one around it.
+        An annotation td_build made frames exactly what td_build gave it, wherever those sit
+        (its box may have been stretched over others). Any other annotation frames what's
+        around it, and an annotation inside it: each operator or annotation goes to the
+        smallest one around it.
         """
         annots = self._annotations(net)
         if not annots:
             return []
         area = lambda a: (a.nodeWidth * a.nodeHeight, a.id)
         members = {a.id: [] for a in annots}
+        by_name = {o.name: o for o in hosts}
+        declared, claimed = {}, {}
+        for a in annots:
+            names = a.fetch(self.FRAMED_KEY, None, search=False)
+            declared[a.id] = names is not None
+            for n in names or []:
+                o = net.op(n)
+                o = (o.dock if o is not None and o.dock is not None and o.dock.parent() == net else o)
+                if o is not None and o.name in by_name and o.id not in claimed:
+                    claimed[o.id] = a.id
         for o in hosts:
-            around = [a for a in self._enclosing(o) if a.id in members]
+            if o.id in claimed:
+                members[claimed[o.id]].append(o)
+                continue
+            around = [a for a in self._enclosing(o) if a.id in members and not declared[a.id]]
             if around:
                 members[min(around, key=area).id].append(o)
         for a in annots:
-            around = [b for b in annots if b is not a and area(b) > area(a)
+            around = [b for b in annots if b is not a and not declared[b.id] and area(b) > area(a)
                       and b.nodeX <= a.nodeX and b.nodeY <= a.nodeY
                       and b.nodeX + b.nodeWidth >= a.nodeX + a.nodeWidth
                       and b.nodeY + b.nodeHeight >= a.nodeY + a.nodeHeight]

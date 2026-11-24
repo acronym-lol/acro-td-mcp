@@ -98,7 +98,10 @@ def tidy(path):
     if r is None:
         out['tidy'] = False
         return out
-    for net in [r] + list(r.findChildren(type=COMP)):
+    comps = list(r.findChildren(type=COMP))
+    # An annotation's insides are TD's own panel, not the agent's work
+    inside = tuple(c.path + '/' for c in comps if c.OPType == 'annotateCOMP')
+    for net in [r] + [c for c in comps if c.OPType != 'annotateCOMP' and not c.path.startswith(inside)]:
         kids = net.children
         if not kids:
             continue
@@ -128,6 +131,7 @@ def tidy(path):
                     if s.nodeX >= k.nodeX:
                         out['backwardWires'] += 1
     out['tidy'] = out['overlaps'] == 0 and out['strayDocks'] == 0
+    out['annotations'] = sum(1 for c in comps if c.OPType == 'annotateCOMP' and not c.path.startswith(inside))
     return out
 
 

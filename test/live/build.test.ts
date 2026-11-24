@@ -295,6 +295,32 @@ describe("live: td_build and td_arrange", { skip }, () => {
     }
   });
 
+  test("framing operators that are spread out gathers them, and td_arrange keeps what td_build framed", async () => {
+    const net = await fresh("b15");
+    await call("td_build", { parent: net, ops: [
+      { name: "a", type: "noiseTOP" }, { name: "b", type: "levelTOP", inputs: ["a"] },
+      { name: "x", type: "noiseTOP" }, { name: "y", type: "nullTOP", inputs: ["x"] },
+    ] });
+    // Spread a and b out with x and y between them, as a network grows
+    await td.exec(`n = op('${net}')\nn.op('a').nodeX, n.op('a').nodeY = 0, 0\nn.op('b').nodeX, n.op('b').nodeY = 900, 0\n` +
+      `n.op('x').nodeX, n.op('x').nodeY = 300, 0\nn.op('y').nodeX, n.op('y').nodeY = 600, 0`);
+    // No "ops": only framing what exists
+    const reply = await call("td_build", { parent: net, annotate: [{ title: "Pair", ops: ["a", "b"] }] });
+    assert.deepEqual(reply.gathered, ["annot_pair"]);
+    let [f] = await frames(net);
+    assert.deepEqual(f.encloses, ["a", "b"]);
+    for (const h of (await hostsOf(net)).filter((h) => h.name === "x" || h.name === "y")) {
+      assert.ok(h.x + h.w <= f.x || f.x + f.w <= h.x || h.y + h.h <= f.y || f.y + f.h <= h.y, `${h.name} is outside`);
+    }
+
+    // Stretch the frame over x and y: td_arrange still groups only what td_build framed
+    await td.exec(`f = op('${net}/annot_pair')\nf.nodeX, f.nodeY, f.nodeWidth, f.nodeHeight = -500, -500, 3000, 1200`);
+    await call("td_arrange", { path: net });
+    [f] = await frames(net);
+    assert.deepEqual(f.encloses, ["a", "b"]);
+    assert.deepEqual(overlaps(await hostsOf(net)), []);
+  });
+
   test("td_children filters by type and name, and wires come in signal order", async () => {
     const net = await fresh("b9");
     await call("td_build", { parent: net, ops: [

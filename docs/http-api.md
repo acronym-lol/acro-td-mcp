@@ -366,7 +366,9 @@ The body can also take `"arrange": false`, and `annotate`:
               "color": [0.3, 0.35, 0.45]}]
 ```
 
-Each entry makes or updates an annotation named `annot_` plus its title, framing `ops` (operators this build makes or ones already in the network; each in one annotation) with room for its title and body. `body` and `color` (`[r, g, b]`, 0 to 1) are optional; a new annotation gets TouchDesigner's grey.
+Each entry makes or updates an annotation named `annot_` plus its title, framing `ops` (operators this build makes or ones already in the network; each in one annotation) with room for its title and body. `body` and `color` (`[r, g, b]`, 0 to 1) are optional; a new annotation gets TouchDesigner's grey. With `annotate`, the build's own `ops` can be left out, to frame operators that already exist.
+
+The annotation stores the names it frames (`fetch('acromcp_framed')`), and `/api/arrange` keeps exactly those inside it. If a fitted annotation would cover another annotation or an operator it doesn't frame, its operators are gathered: laid out together inside it and moved to clear space near where they were, the rest of the network staying put. The reply lists those under `gathered`.
 
 **Before anything changes,** every name, type (with the closest names for a typo), input and annotated operator is checked. Inputs must be in the same network; bring others in with a Select TOP, CHOP, SOP or DAT.
 
@@ -374,7 +376,7 @@ Each entry makes or updates an annotation named `annot_` plus its title, framing
 
 **Placement:** new operators are laid out as `/api/arrange` does it, each annotation's new operators together inside it, beside whatever existing operator feeds them or in clear space, clear of other operators and annotations. Operators that already existed don't move. Each annotation is then sized around all its operators.
 
-**Reply:** `{"parent", "created", "updated", "annotated", "check"}`. With the `Annotate` toggle off, annotations are skipped and `annotate` says so. If a setting or wire fails, the rest is still built and the reply is a `422` that lists the failures and says that running the build again is safe.
+**Reply:** `{"parent", "created", "updated", "annotated", "gathered", "check"}`. With the `Annotate` toggle off, annotations are skipped and `annotate` says so. If a setting or wire fails, the rest is still built and the reply is a `422` that lists the failures and says that running the build again is safe.
 
 **Undo:** the build is one step. Making an annotation ends TouchDesigner's open undo block, so the build opens a spare nested level for each new one (PROBES.md, Annotations).
 
@@ -392,7 +394,7 @@ Each entry makes or updates an annotation named `annot_` plus its title, framing
 - Docked DATs keep TouchDesigner's order (pixel, info, compute) in a row under their host.
 - Separate wired groups stack downward, and unwired operators fill rows underneath.
 
-**Annotations** (`acromcp_core.layout_framed`): for a whole network, each annotation's operators are laid out together inside it and it's resized around them. Membership is TouchDesigner's own (`enclosedBy`), the smallest annotation around each operator; an annotation inside another stays inside. Wires to and from outside keep lanes through the frame.
+**Annotations** (`acromcp_core.layout_framed`): for a whole network, each annotation's operators are laid out together inside it and it's resized around them. An annotation `/api/build` made holds the operators it stored. Any other holds what TouchDesigner says is inside it (`enclosedBy`), each operator going to the smallest annotation around it; an annotation inside another that `/api/build` didn't make stays inside. Wires to and from outside keep lanes through the frame, and a frame lines up first with the frame that sends it the most wires.
 
 A whole network keeps its top-left corner. Named operators move to the nearest clear spot, and annotations stay where they are.
 

@@ -351,8 +351,12 @@ td_build(parent="/project1/fluid", ops=[...], annotate=[
 - **Title:** two or three words for what the group does ("Velocity", "Dye advect", "Display").
 - **Body:** optional; a sentence or two on what it does and which parameters to touch. Leave it out when the title says it.
 - **One group per stage** of the signal flow, three to eight operators each. Every operator in one group at most.
-- A re-run with the same title updates the annotation (it's named `annot_<title>`), and `td_arrange` keeps each
-  annotation's operators inside it.
+- **An operator that feeds several groups** (a G-buffer, a clock, the Select that brings the input in) gets a group
+  of its own, or none: inside one group, its wires to the others have to cross that group.
+- **To frame operators that already exist,** leave out `ops`: `td_build(parent=..., annotate=[...])`. If they're
+  spread out, they're gathered together into clear space, and the reply lists them under `gathered`.
+- A re-run with the same title updates the annotation (it's named `annot_<title>`). `td_arrange` keeps each
+  annotation's operators inside it, exactly the ones `td_build` gave it.
 - If the reply says annotations were skipped, the user has turned them off: don't make them another way.
 
 Annotations are `annotateCOMP`s. Their text is in the custom parameters `Titletext` and `Bodytext` (read and set them

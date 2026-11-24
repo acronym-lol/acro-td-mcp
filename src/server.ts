@@ -284,7 +284,7 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
           pars: z.record(z.string(), z.unknown()).optional().describe("Values, or {expr} or {bind}"),
           inputs: z.array(z.string().nullable()).optional().describe("In order; [] disconnects"),
           at: z.array(z.number()).optional().describe("[x, y]"),
-        })),
+        })).optional(),
         annotate: z.array(z.object({
           title: z.string(),
           body: z.string().optional(),
@@ -293,7 +293,7 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
       },
       annotations: WRITES,
     },
-    async ({ parent, ops, annotate }) => ok(await client.build(parent, ops, { annotate }))
+    async ({ parent, ops, annotate }) => ok(await client.build(parent, ops ?? [], { annotate }))
   );
 
   server.registerTool(
