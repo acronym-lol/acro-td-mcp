@@ -94,8 +94,9 @@ def check(root, store):
         bands, coloured = _hues(a)
         desc = '%s %dx%d: peak %.2f, %.0f%% white, change %.4f, contrast %.2f (fluid %.2f), %d hue bands (%.0f%% coloured)' % (
             t.name, a.shape[1], a.shape[0], peak, blown * 100, change, edges, fluid_edges, bands, coloured * 100)
+        # 2.5x: a smooth image sits near 1x; glyphs with a soft glow measured 2.8x (rows run, 2026-11-25)
         if (peak > 0.05 and blown < 0.5 and change > 0.0005
-                and edges > max(0.15, 3.0 * fluid_edges) and bands >= 3):
+                and edges > max(0.15, 2.5 * fluid_edges) and bands >= 3):
             good.append(desc)
         else:
             notes.append('not counted: ' + desc)

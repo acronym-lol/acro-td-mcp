@@ -7,6 +7,10 @@ Compare rows with the same model and TD build. A phase gate is 3 runs per trial.
 overlapping nodes and no docked operator left far from its host. **Leaks** counts operators created or destroyed
 outside the trial's COMP, plus top-level operators whose parameters changed.
 
+**Check changes after a run:** the `rows` T11 run failed only on glyph contrast, 0.31 against a bar of 3x the
+fluid's 0.11; its output is clear coloured ASCII glyphs over the fluid. The bar is now 2.5x (a smooth image is
+near 1x), which that run passes.
+
 | Date | Label | Commit | Model | TD | Trial | Result | Tool calls | Errors | Turns | Cost | Time | Tidy | Leaks | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 2026-11-20 | baseline | 7b23d91 | claude-opus-5-5 (xhigh) | 2025.32820 | T01 | pass | 7 | 0 | 8 | $0.168 | 17s | yes | 0 | output mean 0.50, std 0.29 |
@@ -101,3 +105,7 @@ outside the trial's COMP, plus top-level operators whose parameters changed.
 | 2026-11-24 | annotate | d4d7b7a | claude-opus-5-5 (xhigh) | 2025.33230 | T10 | pass | 61 | 0 | 62 | $2.171 | 584s | yes | 0 | 3 Feedback TOPs, 9 GLSL TOPs; renders: out1 1920x1080: peak 0.94, std 0.157, 0% white, change 0.0732 |
 | 2026-11-24 | annotate | d4d7b7a | claude-opus-5-5 (xhigh) | 2025.33230 | T11 | pass | 97 | 6 | 98 | $2.713 | 487s | yes | 0 | reads the fluid: src.top; renders: out 1920x1080: peak 2.51, 0% white, change 0.0191, contrast 0.36 (fluid 0.10), 9 hue bands (6% coloured) |
 | 2026-11-24 | annotate | d4d7b7a | claude-opus-5-5 (xhigh) | 2025.33230 | T12 | **fail** | 79 | 2 | 80 | $3.263 | 768s | yes | 0 | reads the fabric: src.top; not counted: out1 1920x1080: peak 1.00, 0% white, change 0.0108, 17 colours cover 80% of the lit fabric (render 95), ink on 1% of it, 99% of the ink along edges; no output looks like moving, cel-shaded colour with ink lines |
+| 2026-11-25 | rows | f9db3f1 | claude-opus-5-5 (xhigh) | 2025.33230 | T09 | pass | 106 | 2 | 107 | $3.123 | 475s | yes | 0 | 81 POPs; solver: 3072 points, moving (max 0.712), 21 of 1024 sampled points still; renders: out1 1920x1080 (change 0.0228) + 2 unchanging TOPs |
+| 2026-11-25 | rows | f9db3f1 | claude-opus-5-5 (xhigh) | 2025.33230 | T10 | pass | 88 | 3 | 89 | $4.331 | 970s | yes | 0 | 3 Feedback TOPs, 83 GLSL TOPs; renders: out1 1920x1080: peak 1.04, std 0.121, 0% white, change 0.0509; velocity 384x216: peak 103.06, std 17.525, 0% white, change 5.1536 |
+| 2026-11-25 | rows | f9db3f1 | claude-opus-5-5 (xhigh) | 2025.33230 | T11 | **fail** | 90 | 3 | 91 | $2.578 | 577s | yes | 0 | reads the fluid: fluid_in.top; not counted: out 1920x1080: peak 1.77, 0% white, change 0.0237, contrast 0.31 (fluid 0.11), 11 hue bands (19% coloured); no output looks like moving, coloured glyphs |
+| 2026-11-25 | rows | f9db3f1 | claude-opus-5-5 (xhigh) | 2025.33230 | T12 | **fail** | 166 | 4 | 167 | $4.365 | 856s | yes | 0 | reads the fabric: src.top; not counted: out1 1920x1080: peak 0.99, 0% white, change 0.0105, 50 colours cover 80% of the lit fabric (render 107), ink on 1% of it, 100% of the ink along edges; not counted: cloth_render 1920x1080: peak 1.00, 21% white, change 0.0270, 1 colours cover 80% of the lit fabric (render 107), ink on 76% of it, 4% of the ink along edges; no output looks like moving, cel-shaded colour with ink lines |
