@@ -307,6 +307,7 @@ describe("live: td_build and td_arrange", { skip }, () => {
     // No "ops": only framing what exists
     const reply = await call("td_build", { parent: net, annotate: [{ title: "Pair", ops: ["a", "b"] }] });
     assert.deepEqual(reply.gathered, ["annot_pair"]);
+    assert.equal(reply.arranged, 4, "the whole network is laid out again");
     let [f] = await frames(net);
     assert.deepEqual(f.encloses, ["a", "b"]);
     for (const h of (await hostsOf(net)).filter((h) => h.name === "x" || h.name === "y")) {
@@ -321,42 +322,60 @@ describe("live: td_build and td_arrange", { skip }, () => {
     assert.deepEqual(overlaps(await hostsOf(net)), []);
   });
 
-  test("td_arrange's selects wrap a long chain of annotations into rows, in one undo step", async () => {
-    const net = await fresh("b16");
-    const ops: Array<Record<string, unknown>> = [
-      { name: "src", type: "constantTOP", pars: { colorr: 0.25, colorg: 0.5, colorb: 0.75, resolutionw: 64, resolutionh: 64 } },
-    ];
-    const annotate = [];
-    let prev = "src";
-    for (let k = 0; k < 5; k++) {
-      const names = [`a${k}`, `b${k}`, `c${k}`];
-      ops.push({ name: names[0], type: "levelTOP", inputs: [prev] }, { name: names[1], type: "levelTOP", inputs: [names[0]] },
-        { name: names[2], type: "nullTOP", inputs: [names[1]] });
-      annotate.push({ title: `Stage ${k}`, ops: k ? names : ["src", ...names] });
-      prev = names[2];
-    }
-    await call("td_build", { parent: net, ops, annotate });
-    const pixel = `(lambda o: (o.cook(force=True), [round(v, 4) for v in o.sample(x=1, y=1)])[1])(op('${net}/c4'))`;
-    const before = await td.eval<number[]>(pixel);
-
-    const plain = await call("td_arrange", { path: net });
-    assert.ok(plain.size[0] > 2 * plain.size[1], JSON.stringify(plain.size));
-    assert.match(plain.hint, /"selects": true/);
-
-    const depth = await td.eval<number>("len(ui.undo.undoStack)");
-    const reply = await call("td_arrange", { path: net, selects: true });
-    assert.equal(await td.eval<number>("len(ui.undo.undoStack)"), depth + 1);
-    assert.ok(reply.selects.length > 0);
-    assert.ok(reply.size[0] <= 2 * reply.size[1], JSON.stringify(reply.size));
-    for (const s of reply.selects as string[]) {
+  /** Python: a constant TOP and 5 stages of level, level, null TOPs chained from it, in one row. */
+  const chain = (net: string) =>
+    `n = op('${net}')\nprev = n.create(constantTOP, 'src')\n` +
+    `prev.par.colorr, prev.par.colorg, prev.par.colorb, prev.par.resolutionw, prev.par.resolutionh = 0.25, 0.5, 0.75, 64, 64\n` +
+    `row = [prev]\nfor k in range(5):\n` +
+    `    for name, kind in (('a%d' % k, levelTOP), ('b%d' % k, levelTOP), ('c%d' % k, nullTOP)):\n` +
+    `        o = n.create(kind, name); o.inputConnectors[0].connect(prev); prev = o; row.append(o)\n` +
+    `for i, o in enumerate(row):\n    o.nodeX, o.nodeY = i * 230, 0\n`;
+  const stages = [0, 1, 2, 3, 4].map((k) => ({ title: `Stage ${k}`, ops: [...(k ? [] : ["src"]), `a${k}`, `b${k}`, `c${k}`] }));
+  const pixelOf = (net: string) => `(lambda o: (o.cook(force=True), [round(v, 4) for v in o.sample(x=1, y=1)])[1])(op('${net}/c4'))`;
+  /** Width over height of everything in a network. */
+  const shape = async (net: string) => {
+    const bs = await boxes(net);
+    const w = Math.max(...bs.map((b) => b.x + b.w)) - Math.min(...bs.map((b) => b.x));
+    const h = Math.max(...bs.map((b) => b.y + b.h)) - Math.min(...bs.map((b) => b.y));
+    return w / h;
+  };
+  /** Each Select names its source, feeds something, and sits in the annotation it feeds, on its list. */
+  const checkSelects = async (net: string, names: string[]) => {
+    for (const s of names) {
       const info = await td.eval<{ source: string; feeds: string[]; framed: boolean }>(
         `(lambda s: {'source': s.par.top.eval().name, 'feeds': [c.owner.name for c in s.outputConnectors[0].connections],
-          'framed': any(s.name in (a.fetch('acromcp_framed', None, search=False) or []) and s in a.enclosedOPs
+          'framed': any(s in a.enclosedOPs and s.name in a.fetch('acromcp_framed', [s.name], search=False)
                         for a in s.parent().children if a.OPType == 'annotateCOMP')})(op('${net}/${s}'))`);
-      assert.match(info.source, /^c\d$/, `${s} names its source`);
+      assert.match(info.source, /^(c\d|src)$/, `${s} names its source`);
       assert.ok(info.feeds.length > 0, `${s} feeds something`);
       assert.ok(info.framed, `${s} is in the receiving annotation, and on its list`);
     }
+  };
+
+  test("td_arrange wraps a long chain of annotations into rows with Selects, in one undo step", async () => {
+    const net = await fresh("b16");
+    // A row of stages, each in an annotation made in the editor's way (no stored list)
+    await td.exec(chain(net) +
+      `for k in range(5):\n    ms = [n.op(x) for x in (['src'] if k == 0 else []) + ['a%d' % k, 'b%d' % k, 'c%d' % k]]\n` +
+      `    f = n.create(annotateCOMP, 'stage%d' % k); f.name = 'stage%d' % k\n` +
+      `    f.par.Mode = 'annotate'; f.par.Titletext = 'Stage %d' % k\n` +
+      `    x0 = min(m.nodeX for m in ms) - 20; x1 = max(m.nodeX + m.nodeWidth for m in ms) + 20\n` +
+      `    f.nodeX, f.nodeY, f.nodeWidth, f.nodeHeight = x0, -20, x1 - x0, max(m.nodeHeight for m in ms) + 80\n`);
+    await td.waitFrames(2);
+    const pixel = pixelOf(net);
+    const before = await td.eval<number[]>(pixel);
+
+    const plain = await call("td_arrange", { path: net, selects: false });
+    assert.ok(plain.size[0] > 2 * plain.size[1], JSON.stringify(plain.size));
+    assert.match(plain.hint, /"selects": false/);
+    assert.equal(plain.selects, undefined);
+
+    const depth = await td.eval<number>("len(ui.undo.undoStack)");
+    const reply = await call("td_arrange", { path: net });
+    assert.equal(await td.eval<number>("len(ui.undo.undoStack)"), depth + 1);
+    assert.ok(reply.selects.length > 0);
+    assert.ok(reply.size[0] <= 2 * reply.size[1], JSON.stringify(reply.size));
+    await checkSelects(net, reply.selects);
     // Every wire left runs forward, and the picture is the same
     const hosts = await hostsOf(net);
     const at = Object.fromEntries(hosts.map((h) => [h.name, h]));
@@ -371,6 +390,47 @@ describe("live: td_build and td_arrange", { skip }, () => {
     await td.waitFrames(4);
     assert.equal(await td.eval<number>(`len([c for c in op('${net}').children if c.name.startswith('select_')])`), 0);
     assert.equal(await td.eval<string>(`op('${net}/a1').inputs[0].name`), "c0", "the wire is back");
+  });
+
+  test("annotating a network arranged first lays it out again in rows, and a re-run keeps the Selects", async () => {
+    const net = await fresh("b18");
+    await td.exec(chain(net));
+    await call("td_arrange", { path: net });
+    const pixel = pixelOf(net);
+    const before = await td.eval<number[]>(pixel);
+    assert.ok(await shape(net) > 4, "one long row");
+
+    const depth = await td.eval<number>("len(ui.undo.undoStack)");
+    const reply = await call("td_build", { parent: net, annotate: stages });
+    assert.equal(await td.eval<number>("len(ui.undo.undoStack)"), depth + 1);
+    assert.ok(reply.selects?.length > 0, JSON.stringify(reply));
+    assert.equal(reply.arranged, 16 + reply.selects.length, "everything, the new Selects too");
+    assert.ok(await shape(net) <= 2.2, `${await shape(net)}:1`);
+    await checkSelects(net, reply.selects);
+    for (const f of await frames(net)) {
+      const k = f.title.slice(-1);
+      for (const n of [`a${k}`, `b${k}`, `c${k}`]) assert.ok(f.encloses.includes(n), `${n} inside ${f.title}`);
+    }
+    const hosts = await hostsOf(net);
+    const at = Object.fromEntries(hosts.map((h) => [h.name, h]));
+    for (const h of hosts) for (const i of h.inputs) assert.ok(at[i].x + at[i].w <= h.x, `${i} -> ${h.name} runs back`);
+    assert.deepEqual(overlaps(hosts), []);
+    await td.waitFrames(2);
+    assert.deepEqual(await td.eval<number[]>(pixel), before);
+
+    // Building it all again with the same inputs leaves each Select standing in for its wire
+    const count = await td.eval<number>(`len(op('${net}').children)`);
+    const ops: Array<Record<string, unknown>> = [{ name: "src", type: "constantTOP" }];
+    for (let k = 0; k < 5; k++) {
+      ops.push({ name: `a${k}`, type: "levelTOP", inputs: [k ? `c${k - 1}` : "src"] },
+        { name: `b${k}`, type: "levelTOP", inputs: [`a${k}`] }, { name: `c${k}`, type: "nullTOP", inputs: [`b${k}`] });
+    }
+    const again = await call("td_build", { parent: net, ops, annotate: stages });
+    assert.equal(again.selects, undefined, JSON.stringify(again));
+    assert.equal(await td.eval<number>(`len(op('${net}').children)`), count, "nothing added");
+    for (const s of reply.selects as string[]) {
+      assert.ok(await td.eval<boolean>(`len(op('${net}/${s}').outputConnectors[0].connections) > 0`), `${s} still feeds`);
+    }
   });
 
   test("annotations take a colour by name, and new ones without one differ", async () => {

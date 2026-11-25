@@ -33,17 +33,18 @@ All notable changes to this project will be documented in this file.
   - unwired operators in rows underneath;
   - for a whole network, each annotation's operators together inside it, and the annotation resized around them;
   - annotations in rows like text, in the order data flows between them, no wider than about twice the height.
-    Frames in a row line up at the top and match heights. A row never breaks where a wire would run back, so a
-    long chain of groups stays one row, and the reply then says what `selects` would do;
-  - `selects: true` lets the rows wrap: a Select of the source stands in for each wire that would run back, in
-    the group it feeds. Only when that comes out tidier, and in one undo step. On the trial networks, our fluid
-    simulation went from 6.4:1 wide to 1.1:1 with 3 Selects, with no wire over an operator or a title.
+    Frames in a row line up at the top and match heights;
+  - to let the rows wrap, a Select of the source stands in for each wire that would run back, in the group it
+    feeds. Only when that comes out tidier, and in one undo step. On the trial networks, our fluid simulation went
+    from 6.4:1 wide to 1.1:1 with 3 Selects, with no wire over an operator or a title. `selects: false` keeps the
+    wires, so a long chain of groups stays one row, and the reply then says what Selects would do.
 - **`td_build` frames groups with annotations** (`annotate`: a title, an optional body and colour, and the operators):
   - each group is laid out together inside its annotation, which is sized for its title and body;
   - colours are muted named ones (`blue`, `green`, `amber`, ...), one per kind of work; a new annotation without
     one takes the next colour not used in the network;
   - a re-run with the same title updates it, and `ops` can be left out to frame operators that already exist;
-  - operators that are spread out when they're framed are gathered together into clear space;
+  - operators that are spread out when they're framed (a network arranged first and annotated last) get the
+    whole network laid out again in rows, as `td_arrange` does;
   - the annotation remembers what it frames, so `td_arrange` keeps exactly those operators inside it;
   - the build stays one undo step, though making an annotation ends TouchDesigner's undo block.
 - **New `Annotate` toggle** on the MCP page, on by default. Off, `td_build` skips annotations and says so; `td_health` reports it.

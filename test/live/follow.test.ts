@@ -178,7 +178,8 @@ describe("live: follow", { skip }, () => {
     const [x, y] = await paneXY(td);
     assert.ok(x > -45000 && x < 0 && y > -45000 && y < 0, `partway from -50000 to the work: ${x}, ${y}`);
     await td.waitFrames(40);
-    assert.deepEqual(await view(td, `${NET}/glide1`), { owner: NET, inView: true, current: true, zoomOk: true });
+    assert.deepEqual(await view(td, `${NET}/glide1`), { owner: NET, inView: true, current: true, zoomOk: true },
+      `pane at ${await td.eval(`(lambda p: (round(p.x), round(p.y), round(p.zoom, 3)))(${PANE})`)}`);
   });
 
   test("a glide stops when you move the view yourself", async () => {

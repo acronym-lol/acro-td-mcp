@@ -92,6 +92,9 @@ function loadSpecs(): Spec[] {
 
 const py = (v: unknown) => `__import__('json').loads(${JSON.stringify(JSON.stringify(v ?? null))})`;
 
+/** Every trial's COMP name, in spec order: how /trials is laid out (measure.py organize). */
+const ALL_ROOTS = readdirSync(SPECS_DIR).filter((d) => /^T\d\d-/.test(d)).sort().map((id) => id.replace(/-/g, "_"));
+
 // --- One agent session ---------------------------------------------------------
 
 interface Transcript {
@@ -256,7 +259,13 @@ async function prepare(td: TD, spec: Spec, index: number): Promise<{ root: strin
   const root = await td.call<string>(MEASURE, `create(${py(spec.rootName)}, ${index})`, "measure.py");
   const store = (await td.call<Record<string, unknown> | null>(spec.setup, `setup(op(${py(root)}))`, "setup.py")) ?? {};
   await td.waitFrames(3);
+  await organize(td);
   return { root, store };
+}
+
+/** Lay /trials out tidily, so each run's COMP is easy to find. */
+async function organize(td: TD) {
+  await safeCall(td, MEASURE, `organize(${py(ALL_ROOTS)})`, "measure.py", false);
 }
 
 /** Run check.py: sample() if it has one, wait checkFrames, then check(). */
@@ -310,9 +319,10 @@ async function runOnce(td: TD, port: number, spec: Spec, index: number, run: num
   const saved = await safeCall<boolean>(td, `def save(path, tox):\n    op(path).save(tox)\n    return True\n`,
     `save(${py(root)}, ${py(toxPath)})`, "save.py", false);
   if (!saved) console.log(`    couldn't save the network to ${toxPath}`);
-  const tidy =await safeCall<Record<string, any>>(td, MEASURE, `tidy(${py(root)})`, "measure.py", {});
+  const tidy = await safeCall<Record<string, any>>(td, MEASURE, `tidy(${py(root)})`, "measure.py", {});
   const problems = await safeCall<Record<string, string>>(td, MEASURE, `problems(${py(root)})`, "measure.py", {});
   const leakage = await safeCall<Record<string, any> | null>(td, MEASURE, "leakage()", "measure.py", null);
+  await organize(td);
   let toeUnchanged = true;
   try { git("diff", "--quiet", "--", "AcroCore.toe"); } catch { toeUnchanged = false; }
 

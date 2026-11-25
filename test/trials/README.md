@@ -51,6 +51,9 @@ which network the editor showed: on 2025.33230 the T11 check saw the fluid froze
    changed outside `/trials`, and whether `AcroCore.toe` changed on disk.
 5. **The trial's COMP stays in the scene** after the run, so the last run's work can be inspected. The next run of
    the same trial replaces it, so the runner also saves it as a `.tox` beside the run's transcript.
+6. **`/trials` is laid out again** before and after each run (`organize()` in `measure.py`): the trial COMPs in a
+   grid of six in spec order, a COMP a setup made (`T11_fluid_source`) under its trial's column, and anything else
+   in rows underneath. Put copies made by hand in `/trials/_lab`, and delete them when they're done.
 
 Raw transcripts (stream JSON), each run's `.tox` and full summaries go to `results/`, which isn't committed. One row
 per run is appended to `RESULTS.md`.

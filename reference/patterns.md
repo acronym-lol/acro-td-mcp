@@ -359,11 +359,12 @@ td_build(parent="/project1/fluid", ops=[...], annotate=[
   of its own, or none: inside one group, its wires to the others have to cross that group. Or each group takes it
   through its own Select, which costs next to nothing.
 - **When the network is built, `td_arrange` it.** Annotations go in rows like text, no wider than about 2:1, each
-  group's operators inside it. A long chain of groups stays in one row, because wrapping it would run wires back
-  across the rows; the reply then says what `selects: true` would do. With it, a Select of the source stands in for
-  each such wire, inside the group it feeds, and the rows wrap. It only adds Selects when the result is tidier.
+  group's operators inside it. To wrap a long chain of groups into rows, a Select of the source stands in for each
+  wire that would run back across them, inside the group it feeds; only when the result is tidier, and the reply
+  lists them. `selects: false` keeps the wires.
 - **To frame operators that already exist,** leave out `ops`: `td_build(parent=..., annotate=[...])`. If they're
-  spread out, they're gathered together into clear space, and the reply lists them under `gathered`.
+  spread out, the whole network is laid out again in rows as `td_arrange` does, and the reply lists them under
+  `gathered`.
 - A re-run with the same title updates the annotation (it's named `annot_<title>`). `td_arrange` keeps each
   annotation's operators inside it, exactly the ones `td_build` gave it.
 - If the reply says annotations were skipped, the user has turned them off: don't make them another way.

@@ -29,11 +29,52 @@ def clear(name):
     return True
 
 
+COLUMNS = 6
+SPACING = 250
+
+
+def _slot(index):
+    return (index % COLUMNS) * SPACING, -(index // COLUMNS) * SPACING
+
+
 def create(name, index):
     r = op(TRIALS).create(baseCOMP, name)
-    r.nodeX = (index % 5) * 250
-    r.nodeY = -(index // 5) * 250
+    r.nodeX, r.nodeY = _slot(index)
     return r.path
+
+
+def organize(names):
+    """
+    Lay /trials out so each run is easy to find: the trial COMPs in a grid in spec order
+    (`names`), any other COMP a trial's setup made (T11_fluid_source) under its trial's
+    column, and anything else in a row under all that, by name.
+    """
+    t = op(TRIALS)
+    if t is None:
+        return False
+    placed = set()
+    for i, name in enumerate(names):
+        c = t.op(name)
+        if c is not None:
+            c.nodeX, c.nodeY = _slot(i)
+            placed.add(c.id)
+    bottom = _slot(len(names) - 1)[1] if names else 0
+    below = {}
+    for c in sorted(t.children, key=lambda c: c.name):
+        if c.id in placed or c.name.endswith('_old'):
+            continue
+        owner = next((i for i, n in enumerate(names) if c.name.split('_')[0] == n.split('_')[0]), None)
+        if owner is None:
+            continue
+        x, _ = _slot(owner)
+        below[x] = below.get(x, bottom) - SPACING
+        c.nodeX, c.nodeY = x, below[x]
+        placed.add(c.id)
+    floor = min([bottom] + list(below.values())) - SPACING
+    rest = [c for c in sorted(t.children, key=lambda c: c.name) if c.id not in placed and not c.name.endswith('_old')]
+    for i, c in enumerate(rest):
+        c.nodeX, c.nodeY = (i % COLUMNS) * SPACING, floor - (i // COLUMNS) * SPACING
+    return True
 
 
 # --- Leakage: what changed outside /trials ---

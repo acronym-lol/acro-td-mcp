@@ -38,7 +38,7 @@ were earlier versions of these guides). So:
 | `td_set_par` | Set parameters, as one undo step | `path`, `pars` |
 | `td_dat` | Read a DAT, or replace its text or a range, or find and replace | `path`, `range?`, `text?`, `find?`, `replace?` |
 | `td_build` | Create, set, wire and place a group of operators, framed by annotations | `parent`, `ops`, `annotate?` |
-| `td_arrange` | Tidy a network, or just some operators in it; annotations keep their groups, in rows | `path`, `ops?`, `selects?` |
+| `td_arrange` | Tidy a network, or just some operators in it; annotations keep their groups, in rows, with Selects where wires would run back | `path`, `ops?`, `selects?` (false keeps wires) |
 | `td_layout` | Children with positions and sizes; `space` finds a clear spot | `path?`, `space?` |
 | `td_view` | See any operator: a TOP's image, or another operator's viewer | `path`, `size?`, `delay_frames?`, `pulse?` |
 | `td_values` | Numbers: a TOP's mean, range and colour grid; CHOP stats; point counts; DAT rows | `path`, `grid?`, `compare_to?` |

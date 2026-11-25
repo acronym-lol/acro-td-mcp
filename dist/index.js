@@ -34779,11 +34779,11 @@ var AcroMCPClient = class {
       body: JSON.stringify(body)
     });
   }
-  /** Tidy a component's network, or just the named operators in it; `selects` lets annotation rows wrap. */
+  /** Tidy a component's network, or just the named operators in it; `selects: false` keeps wires that run back. */
   async arrange(path2, ops, selects) {
     const body = { path: path2 };
     if (ops?.length) body.ops = ops;
-    if (selects) body.selects = true;
+    if (selects !== void 0) body.selects = selects;
     return this.request("/api/arrange", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -43511,11 +43511,11 @@ function createServer(client, options = {}) {
     "td_arrange",
     {
       title: "Arrange Network",
-      description: "Tidy a COMP's network, or just the named operators: wires left to right, clear of operators, annotations in rows.",
+      description: "Tidy a COMP's network, or just named operators: wires left to right, clear of operators, annotations in rows, Selects for wires running back.",
       inputSchema: {
         path: external_exports.string().describe("COMP path"),
         ops: external_exports.array(external_exports.string()).optional().describe("Only these"),
-        selects: external_exports.boolean().optional().describe("Wrap rows: Selects replace wires that run back")
+        selects: external_exports.boolean().optional().describe("false keeps them")
       },
       annotations: { ...WRITES, idempotentHint: true }
     },

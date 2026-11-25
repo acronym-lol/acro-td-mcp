@@ -368,7 +368,7 @@ The body can also take `"arrange": false`, and `annotate`:
 
 Each entry makes or updates an annotation named `annot_` plus its title, framing `ops` (operators this build makes or ones already in the network; each in one annotation) with room for its title and body. `body` and `color` are optional. `color` is a name from `acromcp_core.FRAME_COLORS` (`blue`, `green`, `amber`, `purple`, `teal`, `red`, `grey`) or `[r, g, b]`, 0 to 1; a new annotation without one takes the first of those colours no other annotation in the network has. With `annotate`, the build's own `ops` can be left out, to frame operators that already exist.
 
-The annotation stores the names it frames (`fetch('acromcp_framed')`), and `/api/arrange` keeps exactly those inside it. If a fitted annotation would cover another annotation or an operator it doesn't frame, its operators are gathered: laid out together inside it and moved to clear space near where they were, the rest of the network staying put. The reply lists those under `gathered`.
+The annotation stores the names it frames (`fetch('acromcp_framed')`), and `/api/arrange` keeps exactly those inside it. If a fitted annotation would cover another annotation or an operator it doesn't frame, its operators are spread out (typically a network arranged first and annotated last), so the whole network is laid out again as a whole-network `/api/arrange` does it, Selects included. The reply lists those annotations under `gathered`, the number of operators laid out under `arranged`, and any Selects made under `selects`.
 
 **Before anything changes,** every name, type (with the closest names for a typo), input and annotated operator is checked. Inputs must be in the same network; bring others in with a Select TOP, CHOP, SOP or DAT.
 
@@ -376,7 +376,7 @@ The annotation stores the names it frames (`fetch('acromcp_framed')`), and `/api
 
 **Placement:** new operators are laid out as `/api/arrange` does it, each annotation's new operators together inside it, beside whatever existing operator feeds them or in clear space, clear of other operators and annotations. Operators that already existed don't move. Each annotation is then sized around all its operators.
 
-**Reply:** `{"parent", "created", "updated", "annotated", "gathered", "check"}`. With the `Annotate` toggle off, annotations are skipped and `annotate` says so. If a setting or wire fails, the rest is still built and the reply is a `422` that lists the failures and says that running the build again is safe.
+**Reply:** `{"parent", "created", "updated", "annotated", "gathered", "arranged", "selects", "check"}`, each only when there's something to say. With the `Annotate` toggle off, annotations are skipped and `annotate` says so. If a setting or wire fails, the rest is still built and the reply is a `422` that lists the failures and says that running the build again is safe.
 
 **Undo:** the build is one step. Making an annotation ends TouchDesigner's open undo block, so the build opens a spare nested level for each new one (PROBES.md, Annotations).
 
@@ -384,7 +384,7 @@ The annotation stores the names it frames (`fetch('acromcp_framed')`), and `/api
 
 ### `POST /api/arrange` — Tidy a Network
 
-**Body:** `{"path": "/project1"}`, or with `"ops": ["a", "b"]` for just those operators. `"selects": true` lets annotation rows wrap (below).
+**Body:** `{"path": "/project1"}`, or with `"ops": ["a", "b"]` for just those operators. `"selects": false` keeps every wire, so annotation rows can't wrap (below).
 
 **The layout** (`acromcp_core.layout`) keeps wires off operators:
 - Wired operators go in columns, left to right in wire order, and a source sits just left of what it feeds.
@@ -400,7 +400,7 @@ The annotation stores the names it frames (`fetch('acromcp_framed')`), and `/api
 
 A row never breaks where a wire would run back to the next row, so it tries two ways and keeps the one `layout_cost` scores better: each wired group of annotations kept whole and laid out as above (mode `groups`), or each annotation placed on its own (`frames`). The score is the layout's box over the area of what it holds, a penalty past 2:1 wide or 0.75:1 narrow, and `PACK_BACK` (0.25) for each wire over an operator or over an annotation's title and body.
 
-**Selects** (`plan_selects`): with `"selects": true`, it also lays the annotations out on their own with rows free to wrap (mode `wrap`, where each wire running back from one row to another, or back along a row, costs `PACK_BACK`, and the annotation it feeds is counted wider by a Select). Each such wire becomes a Select of its source in the annotation of what it feeds, one per source and annotation: `select<FAMILY>` named `select_<source>`, its `top`, `chops`, `pop`, `sops` or `selectmat` parameter naming the source, wired into each input the source fed, and added to the annotation's stored list. Only TOP, CHOP, POP, SOP and MAT sources get one, and only when the layout with the Selects, each one counting `PACK_BACK`, scores better than the layout without. Without `selects`, a whole network laid out wider than 2:1 gets a `hint` saying what it would do.
+**Selects** (`plan_selects`), unless `"selects": false`: it also lays the annotations out on their own with rows free to wrap (mode `wrap`, where each wire running back from one row to another, or back along a row, costs `PACK_BACK`, and the annotation it feeds is counted wider by a Select). Each such wire becomes a Select of its source in the annotation of what it feeds, one per source and annotation: `select<FAMILY>` named `select_<source>`, its `top`, `chops`, `pop`, `sops` or `selectmat` parameter naming the source, wired into each input the source fed, and added to the annotation's stored list. Only TOP, CHOP, POP, SOP and MAT sources get one, and only when the layout with the Selects, each one counting `PACK_BACK`, scores better than the layout without. With `"selects": false`, a whole network laid out wider than 2:1 gets a `hint` saying what Selects would do.
 
 A whole network keeps its top-left corner. Named operators move to the nearest clear spot, and annotations stay where they are.
 

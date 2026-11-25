@@ -513,11 +513,11 @@ export class AcroMCPClient {
     }) as Promise<Record<string, unknown>>;
   }
 
-  /** Tidy a component's network, or just the named operators in it; `selects` lets annotation rows wrap. */
+  /** Tidy a component's network, or just the named operators in it; `selects: false` keeps wires that run back. */
   async arrange(path: string, ops?: string[], selects?: boolean): Promise<Record<string, unknown>> {
     const body: Record<string, unknown> = { path };
     if (ops?.length) body.ops = ops;
-    if (selects) body.selects = true;
+    if (selects !== undefined) body.selects = selects;
     return this.request("/api/arrange", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

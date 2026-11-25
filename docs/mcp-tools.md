@@ -186,7 +186,7 @@ Create, set and wire a group of operators in one call and one undo step.
 - Each annotation is named `annot_` plus its title (`annot_pressure_solve`), so a re-run updates it.
 - Its operators are laid out together inside it, and it's sized around them with room for its title and body.
 - An annotation's `ops` can name operators the build makes or ones already in the network. An operator goes in one annotation. To frame only existing operators, leave out the build's own `ops`.
-- If an annotation's operators are spread out, so its box would cover another annotation or an operator it doesn't frame, they're gathered together into clear space. The rest of the network stays where it is, and the reply lists them under `gathered`.
+- If an annotation's operators are spread out, so its box would cover another annotation or an operator it doesn't frame, the whole network is laid out again as [`td_arrange`](#td_arrange) does: each group inside its annotation, the annotations in rows, with Selects where they help. The reply lists those annotations under `gathered`, how many operators moved under `arranged`, and any Selects made under `selects`. This happens when a network is arranged first and annotated last.
 - The annotation remembers what it frames, and `td_arrange` keeps exactly those operators inside it.
 - `color` is optional: `blue`, `green`, `amber`, `purple`, `teal`, `red` or `grey`, muted so operators and text stay readable. Give groups that do the same kind of work the same colour. A new annotation without one takes the next colour no other annotation in the network has. Over HTTP, `[r, g, b]` (0 to 1) works too.
 - With **Annotate** off (the component's MCP page), annotations are skipped and the reply says so.
@@ -214,14 +214,14 @@ Tidy a component's network (`path`), or just the operators named in `ops`.
 - A row never breaks where a wire would have to run back from one row to the next: groups wired together stay together, laid out as above, so groups fed side by side can stack. Groups with nothing between them fill the rows, and ones with no links at all go last.
 - Of that and placing each annotation on its own, it takes whichever is tidier: more compact, closer to the shape, and with fewer wires over operators or over an annotation's title.
 
-**`selects`:** a long chain of annotated groups can't wrap without wires running back, so it stays one wide row, and the reply says what `selects: true` would do:
+**Selects:** a long chain of annotated groups can't wrap into rows without wires running back across them. So each wire that would run back becomes a Select of its source, named `select_<source>`, inside the annotation it feeds (and on that annotation's list of operators), and the rows wrap. One Select serves every operator in that annotation that the source fed. Selects are made only for TOPs, CHOPs, POPs, SOPs and MATs (a Select DAT reshapes tables), and only when the result scores better than the layout without them. The reply lists them under `selects`. It's all one undo step.
+
+With `selects: false` every wire stays, so a long chain stays one wide row, and the reply says what Selects would do:
 
 ```json
 {"size": [6570, 1029], "annotations": 5,
- "hint": "6.4:1 wide. \"selects\": true wraps the annotations into rows, about 1.1:1, with 3 Selects in place of wires"}
+ "hint": "6.4:1 wide. Without \"selects\": false the annotations wrap into rows, about 1.1:1, with 3 Selects in place of wires"}
 ```
-
-With `selects: true`, each wire that would run back becomes a Select of its source, named `select_<source>`, inside the annotation it feeds (and on that annotation's list of operators), and the rows wrap. One Select serves every operator in that annotation that the source fed. Selects are made only for TOPs, CHOPs, POPs, SOPs and MATs (a Select DAT reshapes tables), and only when the result scores better than the layout without them. The reply lists them under `selects`. It's one undo step.
 
 A whole network keeps its top-left corner. Named operators move to the nearest clear spot, and annotations stay where they are.
 

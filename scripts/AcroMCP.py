@@ -1671,7 +1671,13 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             if arrange:
                 self._placeBuilt(net, plan, frames)
             self._fitAnnotations(net, frames)
-            gathered, regrouped = self._gather(net, self._crowdedFrames(net, frames)) if arrange else ([], [])
+            crowded = self._crowdedFrames(net, frames) if arrange else []
+            gathered = [f['name'] for f in crowded]
+            # Framed where they lie, groups overlap others, or the network is wider than PACK_RATIO
+            # (arranged first and annotated last, or framed as built): lay it all out again in
+            # rows, as td_arrange does, with Selects where they help
+            relay = bool(frames) and arrange and (bool(crowded) or self._tooWide(net))
+            regrouped, selects = self._relay(net) if relay else ([], [])
         for _ in range(spare):
             # Close any level an annotation didn't use, should a TD build stop ending them
             try:
@@ -1699,8 +1705,13 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         if frames:
             reply['annotated'] = [f['name'] for f in frames]
         if gathered:
-            # Their operators were spread out, so they were moved together into clear space
+            # Their operators were spread out
             reply['gathered'] = gathered
+        if regrouped:
+            # ... or the network was wide: either way it was all laid out again in rows
+            reply['arranged'] = len(regrouped)
+        if selects:
+            reply['selects'] = [s.name for s in selects]
         if not frames and body.get('annotate') and not annotate_on:
             reply['annotate'] = f'skipped: the Annotate toggle on {self.ownerComp.path} is off'
         if check:
@@ -1780,6 +1791,12 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         # Remember what it frames, so td_arrange keeps this group however the frames sit;
         # an operator moving here leaves any other annotation's list
         names = list(frame['ops'])
+        if not new:
+            # A re-run doesn't name the Selects a layout put in this group in place of wires: keep them
+            kinds = {k for k, _ in self.SELECTS.values()}
+            names += [n for n in (o.fetch(self.FRAMED_KEY, None, search=False) or [])
+                      if n not in names and net.op(n) is not None and net.op(n).OPType in kinds]
+            frame['ops'] = names  # and fit the annotation around them
         for other in self._annotations(net):
             if other.id != o.id and other.fetch(self.FRAMED_KEY, None, search=False):
                 rest = [n for n in other.fetch(self.FRAMED_KEY) if n not in names]
@@ -1812,26 +1829,27 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
                     break
         return crowded
 
-    def _gather(self, net, frames):
+    def _tooWide(self, net):
+        """Whether the network's operators and annotations span more than PACK_RATIO times their height."""
+        boxes = [core.get_bounds(o) for o in self._hosts(net) + self._annotations(net)]
+        if not boxes:
+            return False
+        w = max(b['x'] + b['width'] for b in boxes) - min(b['x'] for b in boxes)
+        h = max(b['y'] + b['height'] for b in boxes) - min(b['y'] for b in boxes)
+        return w > core.PACK_RATIO * max(h, 1)
+
+    def _relay(self, net):
         """
-        Lay out each of these annotations' operators together inside it, and move the group to
-        clear space near where they were; the rest of the network stays put. For operators that
-        were spread out before they were annotated. Returns (annotation names, operators moved).
+        Lay the whole network out as td_arrange does: each annotation's operators together
+        inside it, the annotations in rows like text, and a Select in place of each wire that
+        would run back across them, when that lays out better. Keeps the network's top-left
+        corner. Returns (operators moved, Selects made).
         """
-        if not frames:
-            return [], []
-        groups, hosts = [], []
-        for frame in frames:
-            members = []
-            for n in frame['ops']:
-                o = net.op(n)
-                host = o.dock if o.dock is not None and o.dock.parent() == net else o
-                if host not in members and host not in hosts:
-                    members.append(host)
-            hosts += members
-            groups.append((frame['op'], members))
-        self._arrange(net, hosts, avoid_others=True, frames=groups)
-        return [f['name'] for f in frames], hosts
+        hosts = self._hosts(net)
+        frames = self._framesOf(net, hosts)
+        made = self._wrapWithSelects(net, hosts, frames) if frames else []
+        self._arrange(net, hosts, avoid_others=False, frames=frames)
+        return hosts, made
 
     def _fitAnnotations(self, net, frames):
         """Size each annotation around the operators it frames, wherever they are."""
@@ -1966,7 +1984,7 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
                 continue
             source = op(src) if src.startswith('/') else net.op(src)
             current = conn.connections[0].owner if conn.connections else None
-            if current != source:
+            if current != source and not self._selects(current, source):
                 conn.connect(source)
         for conn in reversed(list(o.inputConnectors)[len(inputs):]):
             if conn.connections:
@@ -2106,6 +2124,13 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
     SELECTS = {'TOP': ('selectTOP', 'top'), 'CHOP': ('selectCHOP', 'chops'), 'POP': ('selectPOP', 'pop'),
                'SOP': ('selectSOP', 'sops'), 'MAT': ('selectMAT', 'selectmat')}
 
+    def _selects(self, sel, src):
+        """Whether `sel` is a Select of `src` (as a layout puts in place of a wire), so it stands in for it."""
+        kind = self.SELECTS.get(getattr(src, 'family', None))
+        if sel is None or kind is None or sel.OPType != kind[0] or sel.parent() != src.parent():
+            return False
+        return getattr(sel.par, kind[1]).val in (src.name, src.path)
+
     def _freeName(self, net, base):
         name, n = base, 1
         while net.op(name) is not None:
@@ -2120,7 +2145,7 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             return None
         count = plan['selects']
         now, then = size[0] / max(size[1], 1), plan['size'][0] / max(plan['size'][1], 1)
-        return (f'{now:.1f}:1 wide. "selects": true wraps the annotations into rows, about {then:.1f}:1, '
+        return (f'{now:.1f}:1 wide. Without "selects": false the annotations wrap into rows, about {then:.1f}:1, '
                 f'with {count} Select{"s" if count > 1 else ""} in place of wires')
 
     def _planSelects(self, net, hosts, frames):
@@ -2147,6 +2172,9 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             frame = frame_of.get(dst.id)
             key = (src.id, frame[0].id if frame else None)
             sel = by_key.get(key)
+            if sel is None and frame:
+                # One a previous layout made, should the wire have been put back since
+                sel = by_key[key] = next((m for m in frame[1] if self._selects(m, src)), None)
             if sel is None:
                 sel = net.create(getattr(td, kind[0]), self._freeName(net, 'select_' + src.name))
                 setattr(sel.par, kind[1], src.name)
@@ -2240,7 +2268,8 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         frames = [] if names else self._framesOf(net, hosts)
         if not hosts and not frames:
             return self._jsonResponse(response, 200, {'path': net.path, 'arranged': 0})
-        selects = bool(body.get('selects')) and bool(frames)
+        # On by default: a Select only goes where the layout comes out better for it
+        selects = body.get('selects', True) is not False and bool(frames)
         with core.undo_block(ui.undo, self._undoName('td_arrange'), self._undoOn(body)):
             made = self._wrapWithSelects(net, hosts, frames) if selects else []
             size = self._arrange(net, hosts, avoid_others=bool(names), frames=frames)

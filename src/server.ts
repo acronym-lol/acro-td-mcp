@@ -302,12 +302,12 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
     {
       title: "Arrange Network",
       description:
-        "Tidy a COMP's network, or just the named operators: wires left to right, clear of operators, " +
-        "annotations in rows.",
+        "Tidy a COMP's network, or just named operators: wires left to right, clear of operators, " +
+        "annotations in rows, Selects for wires running back.",
       inputSchema: {
         path: z.string().describe("COMP path"),
         ops: z.array(z.string()).optional().describe("Only these"),
-        selects: z.boolean().optional().describe("Wrap rows: Selects replace wires that run back"),
+        selects: z.boolean().optional().describe("false keeps them"),
       },
       annotations: { ...WRITES, idempotentHint: true },
     },
