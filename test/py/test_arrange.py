@@ -224,6 +224,11 @@ class Frames(unittest.TestCase):
         self.assertEqual(framed['note'][2:], (300, 200))
 
     def test_random_frames_hold_their_members_and_never_overlap(self):
+        for pack in (False, True, 'frames', 'wrap'):
+            with self.subTest(pack=pack):
+                self.random_frames(pack)
+
+    def random_frames(self, pack):
         rng = random.Random(99)
         for trial in range(30):
             count = rng.randint(4, 24)
@@ -237,7 +242,7 @@ class Frames(unittest.TestCase):
                 if start + take <= count:
                     frames.append(self.frame(f'f{f}', ids[start:start + take], body='x' * rng.randint(0, 120)))
                     start += take
-            pos, framed = core.layout_framed(nodes, edges, frames)
+            pos, framed = core.layout_framed(nodes, edges, frames, pack=pack)
             box = self.boxes(nodes, pos)
             owner = {m: f['id'] for f in frames for m in f['members']}
             for n in nodes:
@@ -279,6 +284,99 @@ class Frames(unittest.TestCase):
         self.assertEqual(core.annotation_name('Pressure solve'), 'annot_pressure_solve')
         self.assertEqual(core.annotation_name('  Dye: advect + fade!'), 'annot_dye_advect_fade')
         self.assertEqual(core.annotation_name('***'), 'annot_note')
+
+
+class Packing(unittest.TestCase):
+    """layout_framed(pack=...): frames in rows like text."""
+
+    def groups(self, count, length=4, linked=False, x_step=0):
+        """`count` frames, each a chain of `length` operators; with `linked`, each frame's last
+        operator feeds the next frame's first. Frame k sits at x = k * x_step now."""
+        nodes, edges, frames = [], [], []
+        for k in range(count):
+            ids = [f'g{k}_{i}' for i in range(length)]
+            nodes += [node(i) for i in ids]
+            edges += [(a, b, 0) for a, b in zip(ids, ids[1:])]
+            frames.append({'id': f'F{k}', 'members': ids, 'title': f'Group {k}', 'body': '', 'title_h': core.FRAME_TITLE,
+                           'x': k * x_step, 'y': 0, 'w': 300, 'h': 200})
+            if linked and k:
+                edges.append((f'g{k - 1}_{length - 1}', ids[0], 0))
+        return nodes, edges, frames
+
+    def extent(self, nodes, pos, framed):
+        boxes = [(x, y, x + w, y + h) for x, y, w, h in framed.values()]
+        boxes += [(pos[n['id']][0], pos[n['id']][1], pos[n['id']][0] + n['w'], pos[n['id']][1] + n['h']) for n in nodes]
+        return (max(b[2] for b in boxes) - min(b[0] for b in boxes), max(b[3] for b in boxes) - min(b[1] for b in boxes))
+
+    def test_separate_groups_wrap_into_rows_no_wider_than_two_to_one(self):
+        nodes, edges, frames = self.groups(6, length=2, x_step=100)
+        flat = self.extent(nodes, *core.layout_framed(nodes, edges, frames))
+        w, h = self.extent(nodes, *core.layout_framed(nodes, edges, frames, pack=True))
+        self.assertTrue(core.PACK_TALL <= w / h <= core.PACK_RATIO, f'{w} x {h}')
+        self.assertLess(w * h, flat[0] * flat[1], 'packed is more compact than stacked')
+
+    def test_frames_in_a_row_line_up_at_the_top_and_match_heights(self):
+        nodes, edges, frames = self.groups(6, x_step=100)
+        nodes[0]['h'] = 300  # one taller member makes its frame taller
+        _, framed = core.layout_framed(nodes, edges, frames, pack=True)
+        rows = {}
+        for x, y, w, h in framed.values():
+            rows.setdefault(y + h, []).append(h)
+        self.assertGreater(len(rows), 1)
+        self.assertLess(len(rows), len(framed), 'some frames share a row')
+        for top, heights in rows.items():
+            self.assertEqual(len(set(heights)), 1, f'frames in the row at {top} differ in height')
+
+    def test_a_chain_of_frames_never_wraps_a_wire_back(self):
+        nodes, edges, frames = self.groups(5, linked=True, x_step=100)
+        info = {}
+        pos, framed = core.layout_framed(nodes, edges, frames, pack=True, info=info)
+        self.assertEqual(info['run_back'], [])
+        for a, b, _ in edges:
+            self.assertGreater(pos[b][0], pos[a][0], f'{a} -> {b} runs back')
+
+    def test_wrap_names_the_wires_that_would_run_back_and_selects_let_it_wrap(self):
+        nodes, edges, frames = self.groups(5, linked=True, x_step=100)
+        chain = self.extent(nodes, *core.layout_framed(nodes, edges, frames, pack=True))
+        info = {}
+        core.layout_framed(nodes, edges, frames, pack='wrap', info=info)
+        self.assertTrue(info['run_back'])
+        # What td_arrange's selects does: each such wire's source gets a stand-in in the target's frame
+        owner = {m: f for f in frames for m in f['members']}
+        for a, b, k in info['run_back']:
+            edges.remove((a, b, k))
+            nodes.append(node(f'sel_{a}'))
+            owner[b]['members'].append(f'sel_{a}')
+            edges.append((f'sel_{a}', b, k))
+        after = {}
+        pos, framed = core.layout_framed(nodes, edges, frames, pack=True, info=after)
+        self.assertEqual(after['run_back'], [])
+        w, h = self.extent(nodes, pos, framed)
+        self.assertLessEqual(w / h, core.PACK_RATIO)
+        self.assertLess(w / h, chain[0] / chain[1])
+
+    def test_references_set_the_order(self):
+        nodes, edges, frames = self.groups(2, x_step=100)
+        # F1 sits first on screen, but F0 names F1's source (as a Select would): F0 reads first
+        frames[0]['x'], frames[1]['x'] = 500, 0
+        _, framed = core.layout_framed(nodes, edges, frames, pack=True, refs=[('g1_3', 'g0_0')])
+        a, b = framed['F1'], framed['F0']
+        self.assertTrue(a[0] < b[0] or a[1] + a[3] > b[1] + b[3], 'F1 (the source) comes first')
+
+    def test_frames_nothing_links_to_go_last(self):
+        nodes, edges, frames = self.groups(4, x_step=100)
+        refs = [('g1_3', 'g2_0'), ('g2_3', 'g3_0')]  # F1 -> F2 -> F3; F0 has no links and sits first on screen
+        _, framed = core.layout_framed(nodes, edges, frames, pack='frames', refs=refs)
+        last = max(framed, key=lambda f: (-(framed[f][1] + framed[f][3]), framed[f][0]))
+        self.assertEqual(last, 'F0')
+
+    def test_next_frame_color_skips_colours_in_use(self):
+        first = core.next_frame_color([])
+        self.assertEqual(first, core.FRAME_COLORS['blue'])
+        self.assertEqual(core.next_frame_color([first]), core.FRAME_COLORS['green'])
+        self.assertEqual(core.next_frame_color([core.FRAME_GREY, (0.2201, 0.29, 0.4)]), core.FRAME_COLORS['green'])
+        every = list(core.FRAME_COLORS.values())
+        self.assertIn(core.next_frame_color(every), every)
 
 
 class WireOrder(unittest.TestCase):

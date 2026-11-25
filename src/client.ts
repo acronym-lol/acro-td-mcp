@@ -251,8 +251,8 @@ export interface BuildAnnotation {
   title: string;
   /** A line or two on what the group does. */
   body?: string;
-  /** [r, g, b], each 0 to 1; TD's grey when left out. */
-  color?: number[];
+  /** A palette name (blue, green, amber, purple, teal, red, grey) or [r, g, b]; the next unused one when left out. */
+  color?: string | number[];
   /** The operators it frames, by name. */
   ops: string[];
 }
@@ -513,12 +513,15 @@ export class AcroMCPClient {
     }) as Promise<Record<string, unknown>>;
   }
 
-  /** Tidy a component's network, or just the named operators in it. */
-  async arrange(path: string, ops?: string[]): Promise<Record<string, unknown>> {
+  /** Tidy a component's network, or just the named operators in it; `selects` lets annotation rows wrap. */
+  async arrange(path: string, ops?: string[], selects?: boolean): Promise<Record<string, unknown>> {
+    const body: Record<string, unknown> = { path };
+    if (ops?.length) body.ops = ops;
+    if (selects) body.selects = true;
     return this.request("/api/arrange", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(ops?.length ? { path, ops } : { path }),
+      body: JSON.stringify(body),
     }) as Promise<Record<string, unknown>>;
   }
 

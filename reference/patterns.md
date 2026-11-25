@@ -10,7 +10,8 @@ TouchDesigner networks are visual, and the user reads them. Keep them tidy:
 
 - **Signal flows left to right.** Inputs enter on a node's left edge, outputs leave on its right.
 - **`td_build` places what it makes:** just right of whatever feeds it, or in clear space, with docked DATs under
-  their host. **`td_arrange`** tidies a whole network, or just named operators, into columns with no overlaps.
+  their host. **`td_arrange`** tidies a whole network, or just named operators, into columns with no overlaps, and
+  annotations into rows (section 13).
 - **Operators made in Python land at 0,0.** If you create with `td_execute`, find a clear spot with `td_layout`
   (`space: [width, height]`) and set `nodeX`/`nodeY`, or run `td_arrange` afterwards.
 - **Moving an operator by script leaves its docked DATs behind.** Move each one in `op.docked` by the same offset, or
@@ -350,9 +351,17 @@ td_build(parent="/project1/fluid", ops=[...], annotate=[
 
 - **Title:** two or three words for what the group does ("Velocity", "Dye advect", "Display").
 - **Body:** optional; a sentence or two on what it does and which parameters to touch. Leave it out when the title says it.
+- **Colour:** one per kind of work, the same for groups that do the same kind (both simulation stages `blue`, the
+  output `green`): `blue`, `green`, `amber`, `purple`, `teal`, `red` or `grey`. Left out, each new annotation takes
+  the next colour not used in the network.
 - **One group per stage** of the signal flow, three to eight operators each. Every operator in one group at most.
 - **An operator that feeds several groups** (a G-buffer, a clock, the Select that brings the input in) gets a group
-  of its own, or none: inside one group, its wires to the others have to cross that group.
+  of its own, or none: inside one group, its wires to the others have to cross that group. Or each group takes it
+  through its own Select, which costs next to nothing.
+- **When the network is built, `td_arrange` it.** Annotations go in rows like text, no wider than about 2:1, each
+  group's operators inside it. A long chain of groups stays in one row, because wrapping it would run wires back
+  across the rows; the reply then says what `selects: true` would do. With it, a Select of the source stands in for
+  each such wire, inside the group it feeds, and the rows wrap. It only adds Selects when the result is tidier.
 - **To frame operators that already exist,** leave out `ops`: `td_build(parent=..., annotate=[...])`. If they're
   spread out, they're gathered together into clear space, and the reply lists them under `gathered`.
 - A re-run with the same title updates the annotation (it's named `annot_<title>`). `td_arrange` keeps each

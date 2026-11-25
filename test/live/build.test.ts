@@ -321,6 +321,74 @@ describe("live: td_build and td_arrange", { skip }, () => {
     assert.deepEqual(overlaps(await hostsOf(net)), []);
   });
 
+  test("td_arrange's selects wrap a long chain of annotations into rows, in one undo step", async () => {
+    const net = await fresh("b16");
+    const ops: Array<Record<string, unknown>> = [
+      { name: "src", type: "constantTOP", pars: { colorr: 0.25, colorg: 0.5, colorb: 0.75, resolutionw: 64, resolutionh: 64 } },
+    ];
+    const annotate = [];
+    let prev = "src";
+    for (let k = 0; k < 5; k++) {
+      const names = [`a${k}`, `b${k}`, `c${k}`];
+      ops.push({ name: names[0], type: "levelTOP", inputs: [prev] }, { name: names[1], type: "levelTOP", inputs: [names[0]] },
+        { name: names[2], type: "nullTOP", inputs: [names[1]] });
+      annotate.push({ title: `Stage ${k}`, ops: k ? names : ["src", ...names] });
+      prev = names[2];
+    }
+    await call("td_build", { parent: net, ops, annotate });
+    const pixel = `(lambda o: (o.cook(force=True), [round(v, 4) for v in o.sample(x=1, y=1)])[1])(op('${net}/c4'))`;
+    const before = await td.eval<number[]>(pixel);
+
+    const plain = await call("td_arrange", { path: net });
+    assert.ok(plain.size[0] > 2 * plain.size[1], JSON.stringify(plain.size));
+    assert.match(plain.hint, /"selects": true/);
+
+    const depth = await td.eval<number>("len(ui.undo.undoStack)");
+    const reply = await call("td_arrange", { path: net, selects: true });
+    assert.equal(await td.eval<number>("len(ui.undo.undoStack)"), depth + 1);
+    assert.ok(reply.selects.length > 0);
+    assert.ok(reply.size[0] <= 2 * reply.size[1], JSON.stringify(reply.size));
+    for (const s of reply.selects as string[]) {
+      const info = await td.eval<{ source: string; feeds: string[]; framed: boolean }>(
+        `(lambda s: {'source': s.par.top.eval().name, 'feeds': [c.owner.name for c in s.outputConnectors[0].connections],
+          'framed': any(s.name in (a.fetch('acromcp_framed', None, search=False) or []) and s in a.enclosedOPs
+                        for a in s.parent().children if a.OPType == 'annotateCOMP')})(op('${net}/${s}'))`);
+      assert.match(info.source, /^c\d$/, `${s} names its source`);
+      assert.ok(info.feeds.length > 0, `${s} feeds something`);
+      assert.ok(info.framed, `${s} is in the receiving annotation, and on its list`);
+    }
+    // Every wire left runs forward, and the picture is the same
+    const hosts = await hostsOf(net);
+    const at = Object.fromEntries(hosts.map((h) => [h.name, h]));
+    for (const h of hosts) for (const i of h.inputs) {
+      assert.ok(at[i].x + at[i].w <= h.x, `${i} -> ${h.name} runs back`);
+    }
+    assert.deepEqual(overlaps(hosts), []);
+    await td.waitFrames(2);  // the new Selects cook before the picture is read back
+    assert.deepEqual(await td.eval<number[]>(pixel), before);
+
+    await td.exec(`run("ui.undo.undo()", delayRef=op('/ui'), delayFrames=2)`);
+    await td.waitFrames(4);
+    assert.equal(await td.eval<number>(`len([c for c in op('${net}').children if c.name.startswith('select_')])`), 0);
+    assert.equal(await td.eval<string>(`op('${net}/a1').inputs[0].name`), "c0", "the wire is back");
+  });
+
+  test("annotations take a colour by name, and new ones without one differ", async () => {
+    const net = await fresh("b17");
+    await call("td_build", { parent: net, ops: [1, 2, 3].map((i) => ({ name: `n${i}`, type: "noiseTOP" })), annotate: [
+      { title: "A", color: "teal", ops: ["n1"] }, { title: "B", ops: ["n2"] }, { title: "C", ops: ["n3"] },
+    ] });
+    const colors = await td.eval<Record<string, number[]>>(
+      `{a.par.Titletext.eval(): [round(a.par.Backcolorr.eval(), 2), round(a.par.Backcolorg.eval(), 2), round(a.par.Backcolorb.eval(), 2)]
+        for a in op('${net}').children if a.OPType == 'annotateCOMP'}`);
+    assert.deepEqual(colors.A, [0.17, 0.34, 0.34]);
+    const all = Object.values(colors).map((c) => c.join());
+    assert.equal(new Set(all).size, 3, JSON.stringify(colors));
+    assert.ok(!all.includes("1,0,0"), "none keeps TD's script default red");
+    const bad = await mcp.call("td_build", { parent: net, annotate: [{ title: "D", color: "pink", ops: ["n1"] }] });
+    assert.equal(bad.isError, true);
+  });
+
   test("td_children filters by type and name, and wires come in signal order", async () => {
     const net = await fresh("b9");
     await call("td_build", { parent: net, ops: [

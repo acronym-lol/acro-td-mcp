@@ -654,8 +654,16 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
 
     def _parDetail(self, p):
         """Everything about one parameter: value, default, label, style, page, menu items, what drives it."""
-        d = {'value': core.compact_value(p.eval()), 'default': core.compact_value(p.default),
-             'label': p.label, 'style': p.style}
+        try:
+            value = core.compact_value(p.eval())
+        except Exception as e:  # an expression that can't run, such as a Select DAT's row range before it cooks
+            value = None
+            error = str(e).strip().splitlines()
+        else:
+            error = None
+        d = {'value': value, 'default': core.compact_value(p.default), 'label': p.label, 'style': p.style}
+        if error:
+            d['error'] = error[-1][:160]
         if p.page is not None:
             d['page'] = p.page.name
         mode = p.mode.name
@@ -1740,9 +1748,12 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
             if any(f['name'] == name for f in frames):
                 raise ApiError(400, f'Two annotations would be named {name}; give them different titles')
             color = spec.get('color')
-            if color is not None and not (isinstance(color, list) and len(color) == 3 and all(
+            if isinstance(color, str) and color.lower() in core.FRAME_COLORS:
+                color = list(core.FRAME_COLORS[color.lower()])
+            elif color is not None and not (isinstance(color, list) and len(color) == 3 and all(
                     isinstance(v, (int, float)) and 0 <= v <= 1 for v in color)):
-                raise ApiError(400, f'annotate "{title}": "color" is [r, g, b], each 0 to 1')
+                raise ApiError(400, f'annotate "{title}": "color" is one of {", ".join(core.FRAME_COLORS)}, '
+                                    'or [r, g, b], each 0 to 1')
             body = spec.get('body')
             frames.append({'name': name, 'title': title, 'body': None if body is None else str(body),
                            'color': color, 'ops': names, 'op': existing})
@@ -1760,7 +1771,10 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         o.par.Titletext = frame['title']
         if frame['body'] is not None:
             o.par.Bodytext = frame['body']
-        color = frame['color'] or (core.FRAME_GREY if new else None)
+        color = frame['color']
+        if color is None and new:  # the next colour no other annotation here has
+            color = core.next_frame_color([(a.par.Backcolorr.eval(), a.par.Backcolorg.eval(), a.par.Backcolorb.eval())
+                                           for a in self._annotations(net) if a.id != o.id])
         if color:
             o.par.Backcolorr, o.par.Backcolorg, o.par.Backcolorb = color
         # Remember what it frames, so td_arrange keeps this group however the frames sit;
@@ -2057,22 +2071,113 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
                 members[min(around, key=area).id].append(a)
         return [(a, members[a.id]) for a in annots]
 
-    def _arrange(self, net, hosts, near_inputs=False, avoid_others=True, frames=()):
-        """
-        Lay out `hosts` (and their docked operators) tidily. `frames` is [(annotation, [members])]:
-        each annotation's members (hosts, or annotations also in `frames`) are laid out together
-        inside it, and it's resized around them. With near_inputs, the group goes just right of
-        the operators that feed it; otherwise it keeps its current top-left corner. With
-        avoid_others, it then moves to the nearest spot clear of everything else.
-        Returns the group's [width, height].
-        """
+    def _layoutInputs(self, net, hosts, frames):
+        """`hosts` and `frames` as core.layout_framed() takes them: (nodes, edges, frame specs)."""
         ids = {o.id for o in hosts}
         nodes = [self._layoutNode(o, net) for o in hosts]
         edges = [e for o in hosts for e in self._wiresInto(o) if e[0] in ids]
+        specs = [self._frameSpec(a, [m.id for m in members]) for a, members in frames]
+        return nodes, edges, specs
+
+    def _refLinks(self, hosts):
+        """
+        (from id, to id) for each parameter that names another of `hosts`, as a Select's names
+        its source: the order frames read in follows these as well as wires. A Feedback
+        operator's points back round its loop, so it doesn't count.
+        """
+        ids = {o.id for o in hosts}
+        out = []
+        for o in hosts:
+            if o.OPType.startswith('feedback'):
+                continue
+            for p in o.pars():
+                if not p.isOP:
+                    continue
+                try:
+                    v = p.eval()
+                except Exception:
+                    continue
+                if getattr(v, 'id', None) in ids and v.id != o.id:
+                    out.append((v.id, o.id))
+        return out
+
+    # The Select for each family, and the parameter naming its source. A Select DAT reshapes
+    # tables and a Select COMP picks panels, so DAT and COMP wires stay wires.
+    SELECTS = {'TOP': ('selectTOP', 'top'), 'CHOP': ('selectCHOP', 'chops'), 'POP': ('selectPOP', 'pop'),
+               'SOP': ('selectSOP', 'sops'), 'MAT': ('selectMAT', 'selectmat')}
+
+    def _freeName(self, net, base):
+        name, n = base, 1
+        while net.op(name) is not None:
+            n += 1
+            name = f'{base}{n}'
+        return name
+
+    def _wrapHint(self, net, hosts, frames, size):
+        """What "selects" would do for a network laid out wider than PACK_RATIO, or None if nothing."""
+        plan = self._planSelects(net, hosts, frames)
+        if not plan['selects']:
+            return None
+        count = plan['selects']
+        now, then = size[0] / max(size[1], 1), plan['size'][0] / max(plan['size'][1], 1)
+        return (f'{now:.1f}:1 wide. "selects": true wraps the annotations into rows, about {then:.1f}:1, '
+                f'with {count} Select{"s" if count > 1 else ""} in place of wires')
+
+    def _planSelects(self, net, hosts, frames):
+        """core.plan_selects for this network: which wires Selects would stand in for, if any."""
+        nodes, edges, specs = self._layoutInputs(net, hosts, frames)
+        return core.plan_selects(nodes, edges, specs, refs=self._refLinks(hosts),
+                                 can_select=lambda i: op(i) is not None and op(i).family in self.SELECTS)
+
+    def _wrapWithSelects(self, net, hosts, frames):
+        """
+        Each wire that rows of frames would send back, from one row to another or back along a
+        row, becomes a Select of its source in the receiving operator's frame, so the rows can
+        wrap with no wire running back across them; only when that lays out better than the
+        network does without (core.plan_selects). Adds the Selects to `hosts` and their frames' members (and to
+        the list td_build keeps on its annotations). Returns the Selects made.
+        """
+        import td
+        plan = self._planSelects(net, hosts, frames)
+        frame_of = {m.id: (a, members) for a, members in frames for m in members}
+        made, by_key = [], {}
+        for a, b, k in plan['wires']:
+            src, dst = op(a), op(b)
+            kind = self.SELECTS[src.family]
+            frame = frame_of.get(dst.id)
+            key = (src.id, frame[0].id if frame else None)
+            sel = by_key.get(key)
+            if sel is None:
+                sel = net.create(getattr(td, kind[0]), self._freeName(net, 'select_' + src.name))
+                setattr(sel.par, kind[1], src.name)
+                sel.nodeX, sel.nodeY = dst.nodeX - sel.nodeWidth - core.LAYOUT_GAP_X, dst.nodeY
+                by_key[key] = sel
+                made.append(sel)
+                hosts.append(sel)
+                if frame:
+                    frame[1].append(sel)
+                    declared = frame[0].fetch(self.FRAMED_KEY, None, search=False)
+                    if declared is not None:
+                        frame[0].store(self.FRAMED_KEY, list(declared) + [sel.name])
+            dst.inputConnectors[k].connect(sel)
+        return made
+
+    def _arrange(self, net, hosts, near_inputs=False, avoid_others=True, frames=(), info=None):
+        """
+        Lay out `hosts` (and their docked operators) tidily. `frames` is [(annotation, [members])]:
+        each annotation's members (hosts, or annotations also in `frames`) are laid out together
+        inside it, and it's resized around them; the frames go in rows like text. With
+        near_inputs, the group goes just right of the operators that feed it; otherwise it keeps
+        its current top-left corner. With avoid_others, it then moves to the nearest spot clear
+        of everything else. Returns the group's [width, height]; `info`, a dict, gets what
+        core.layout_framed reports.
+        """
+        ids = {o.id for o in hosts}
+        nodes, edges, specs = self._layoutInputs(net, hosts, frames)
         annots = [a for a, _ in frames]
         if frames:
-            specs = [self._frameSpec(a, [m.id for m in members]) for a, members in frames]
-            pos, boxes = core.layout_framed(nodes, edges, specs)  # top-left corner at (0, 0)
+            # top-left corner at (0, 0); frames in rows like text, wired groups kept whole
+            pos, boxes = core.layout_framed(nodes, edges, specs, pack=True, info=info, refs=self._refLinks(hosts))
         else:
             pos, boxes = core.layout(nodes, edges), {}
         sizes = {}
@@ -2135,11 +2240,19 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         frames = [] if names else self._framesOf(net, hosts)
         if not hosts and not frames:
             return self._jsonResponse(response, 200, {'path': net.path, 'arranged': 0})
+        selects = bool(body.get('selects')) and bool(frames)
         with core.undo_block(ui.undo, self._undoName('td_arrange'), self._undoOn(body)):
+            made = self._wrapWithSelects(net, hosts, frames) if selects else []
             size = self._arrange(net, hosts, avoid_others=bool(names), frames=frames)
         reply = {'path': net.path, 'arranged': len(hosts), 'size': size}
         if frames:
             reply['annotations'] = len(frames)
+        if made:
+            reply['selects'] = [s.name for s in made]
+        elif frames and size[0] > core.PACK_RATIO * size[1]:
+            hint = self._wrapHint(net, hosts, frames, size)
+            if hint:
+                reply['hint'] = hint
         check = self._afterWrite([], moved=hosts)
         if check:
             reply['check'] = check

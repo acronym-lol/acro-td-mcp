@@ -347,6 +347,27 @@ FRAME_TITLE = 30      # an annotation's title bar: its Titleheight, inside its b
 FRAME_LINE = 18       # a line of annotation body text at the default size (PROBES.md, Annotations)
 FRAME_CHAR = 6.5      # the width of a body character, a little over what TD draws
 FRAME_GREY = (0.45, 0.45, 0.45)  # the colour TD gives an annotation made in the editor
+# Annotation colours by name: muted, so operators and text stay readable on them. The same
+# colour marks the same kind of work; new annotations without one take the next unused.
+FRAME_COLORS = {
+    'blue': (0.22, 0.29, 0.40),
+    'green': (0.23, 0.34, 0.22),
+    'amber': (0.40, 0.32, 0.16),
+    'purple': (0.31, 0.23, 0.38),
+    'teal': (0.17, 0.34, 0.34),
+    'red': (0.40, 0.20, 0.20),
+    'grey': (0.32, 0.32, 0.32),
+}
+
+
+def next_frame_color(used):
+    """The first colour in FRAME_COLORS not in `used` (rgb triples), or by count once all are."""
+    used = [tuple(round(v, 2) for v in c) for c in used]
+    names = list(FRAME_COLORS)
+    for n in names:
+        if tuple(round(v, 2) for v in FRAME_COLORS[n]) not in used:
+            return FRAME_COLORS[n]
+    return FRAME_COLORS[names[len(used) % len(names)]]
 
 
 def dock_offsets(docks, host_w=0, side='right'):
@@ -910,18 +931,255 @@ def annotation_name(title):
     return 'annot_' + (slug or 'note')
 
 
-def layout_framed(nodes, edges, frames, origin=(0, 0), gap_x=LAYOUT_GAP_X, gap_y=LAYOUT_GAP_Y, row_width=None):
+PACK_RATIO = 2.0    # frames wrap onto more rows rather than make a network wider than this times its height
+PACK_TALL = 0.75    # ... or narrower than this
+PACK_GAP = 40       # between frames, across and down
+PACK_SPLITS = 12    # up to this many blocks, every way of splitting them into rows is tried
+PACK_BACK = 0.25    # what a wire from one row back to the start of a later one costs, against empty space
+
+
+def _clusters(ids, edges):
+    """Wired groups among `ids`, by the wires between them: [[ids]], and the ids with no wire at all."""
+    up = {i: i for i in ids}
+
+    def find(i):
+        while up[i] != i:
+            up[i] = up[up[i]]
+            i = up[i]
+        return i
+
+    wired = set()
+    for e in edges:
+        a, b = e[0], e[1]
+        if a in up:
+            wired.add(a)
+        if b in up:
+            wired.add(b)
+        if a in up and b in up:
+            up[find(a)] = find(b)
+    groups = {}
+    for i in ids:
+        if i in wired:
+            groups.setdefault(find(i), []).append(i)
+    return list(groups.values()), [i for i in ids if i not in wired]
+
+
+def _pack_order(blocks, links, key):
+    """
+    Blocks in the order their wires run, each chain kept together where it can be; blocks
+    nothing links to or from go last.
+    """
+    preds = {b: {a for (a, c) in links if c == b} for b in blocks}
+    linked = {a for a, _ in links} | {c for _, c in links}
+    order, placed = [], set()
+    while len(order) < len(blocks):
+        left = [b for b in blocks if b not in placed]
+        ready = [b for b in left if b in linked and preds[b] <= placed]
+        if not ready:  # a loop: start it where the fewest links wait, then where it reads first
+            loop = [b for b in left if b in linked]
+            ready = [min(loop, key=lambda b: (len(preds[b] - placed), key(b)))] if loop else left
+        last = order[-1] if order else None
+        nxt = min(ready, key=lambda b: (0 if last in preds[b] else 1, key(b)))
+        order.append(nxt)
+        placed.add(nxt)
+    return order
+
+
+def _shape_cost(width, height, area, ratio=PACK_RATIO):
+    """How far a layout is from compact and screen-shaped: its box over what it holds, plus
+    a penalty past PACK_RATIO wide or PACK_TALL narrow."""
+    c = width * height / max(area, 1)
+    shape = width / max(height, 1)
+    if shape > ratio:
+        c += 3 * (shape - ratio)
+    if shape < PACK_TALL:
+        c += 3 * (PACK_TALL - shape)
+    return c
+
+
+def _pack_rows(order, size, links, gap=PACK_GAP, ratio=PACK_RATIO, wrap=False, grow=0):
+    """
+    The best split of `order` into rows: [[blocks]]. See _pack. With `wrap`, a block that
+    takes a wire running back is `grow` wider, for the Select that would stand in for it.
+    """
+    n = len(order)
+    area = sum(size[b][0] * size[b][1] for b in order) or 1
+    index = {b: k for k, b in enumerate(order)}
+
+    def cost(rows):
+        row_of = {b: r for r, row in enumerate(rows) for b in row}
+        c, wider = 0, set()
+        for (a, b), count in links.items():
+            if row_of[b] != row_of[a] or index[b] < index[a]:  # across rows, or back along one
+                if not wrap and row_of[b] != row_of[a]:
+                    return float('inf')
+                if wrap:
+                    c += PACK_BACK * count
+                    wider.add(b)
+        width, height = 0, 0
+        for r, row in enumerate(rows):
+            width = max(width, sum(size[b][0] + (grow if b in wider else 0) for b in row) + gap * (len(row) - 1))
+            height += max(size[b][1] for b in row) + (gap if r else 0)
+        return c + _shape_cost(width, height, area, ratio) + 0.01 * len(rows)
+
+    def split(cuts):
+        rows, start = [], 0
+        for k in sorted(cuts) + [n]:
+            rows.append(order[start:k])
+            start = k
+        return rows
+
+    if n <= PACK_SPLITS:
+        options = (split([k + 1 for k in range(n - 1) if mask >> k & 1]) for mask in range(1 << max(n - 1, 0)))
+    else:  # fill rows to each width a prefix of the order takes
+        options = []
+        for limit in sorted({sum(size[b][0] + gap for b in order[:k]) for k in range(1, n + 1)}):
+            rows, x = [[]], 0
+            for b in order:
+                if rows[-1] and x + size[b][0] > limit:
+                    rows.append([])
+                    x = 0
+                rows[-1].append(b)
+                x += size[b][0] + gap
+            options.append(rows)
+    return min(options, key=cost)
+
+
+def _pack(level, edges, frame_ids, gap_x, gap_y, row_width=None, gap=PACK_GAP, mode='groups', refs=()):
+    """
+    Frames, and wired groups of the operators outside them, placed like text: left to right
+    in the order their wires run, in rows from the top. The rows are chosen to leave the least
+    empty space while keeping the whole no wider than PACK_RATIO times its height.
+
+    A wire from one row to a later one runs back across both, so rows only break where no
+    wire crosses, except in mode 'wrap', where each such wire (and each running back along a
+    row) just counts against the split. Mode 'groups' keeps whatever is wired together in one
+    block laid out as layout() does, so frames side by side in the wires can stack; 'frames'
+    and 'wrap' place each frame on its own. Frames placed on their own line up at the top of
+    their row and stretch to its height. Operators with no wires go in rows underneath.
+
+    Returns ({id: (x, y)}, lower-left corners with the top-left corner at (0, 0), docks
+    included; {frame id: (w, h)}, stretched; {level id: (row, place in the order)};
+    (width, height)). `refs` are (from, to) pairs that only set the order, such as a Select
+    naming its source.
+    """
+    by_id = {n['id']: n for n in level}
+    frames = set(frame_ids)
+    wrap = mode == 'wrap'
+    if mode != 'groups':  # each frame on its own, and wired groups of the operators outside frames
+        groups, unwired = _clusters([n['id'] for n in level if n['id'] not in frames], edges)
+        alone = list(frame_ids)
+    else:  # whatever is wired together stays together, laid out as layout() does
+        groups, unwired = _clusters([n['id'] for n in level], edges)
+        groups = [g for g in groups if not (len(g) == 1 and g[0] in frames)]
+        alone = [f for f in frame_ids if not any(f in g for g in groups)]
+        unwired = [i for i in unwired if i not in frames]
+    size, rel, block_of, key = {}, {}, {}, {}
+    for f in alone:
+        size[f] = (by_id[f]['w'], by_id[f]['h'])
+        rel[f] = {}
+        block_of[f] = f
+        key[f] = _reading_order(by_id[f])
+    for g in groups:
+        bid = ('group', g[0])
+        mine = set(g)
+        pos = layout([by_id[i] for i in g], [e for e in edges if e[0] in mine and e[1] in mine], (0, 0), gap_x, gap_y)
+        boxes = []
+        for i in g:
+            x, y = pos[i]
+            boxes.append((x, y, x + by_id[i]['w'], y + by_id[i]['h']))
+            for d in by_id[i].get('docked') or []:
+                dx, dy = pos[d['id']]
+                boxes.append((dx, dy, dx + d['w'], dy + d['h']))
+        x0, x1 = min(b[0] for b in boxes), max(b[2] for b in boxes)
+        y0, y1 = min(b[1] for b in boxes), max(b[3] for b in boxes)
+        size[bid] = (x1 - x0, y1 - y0)
+        rel[bid] = {i: (x - x0, y - y1) for i, (x, y) in pos.items()}
+        for i in g:
+            block_of[i] = bid
+        key[bid] = min(_reading_order(by_id[i]) for i in g)
+    links = {}
+    for e in edges:
+        a, b = block_of.get(e[0]), block_of.get(e[1])
+        if a is not None and b is not None and a != b:
+            links[(a, b)] = links.get((a, b), 0) + 1
+    blocks = list(size)
+    follow = set(links)
+    for a, b in refs:
+        a, b = block_of.get(a), block_of.get(b)
+        if a is not None and b is not None and a != b:
+            follow.add((a, b))
+    order = _pack_order(blocks, follow, key.get)
+    # A Select takes a column in the frame it goes in: about an operator and the gap after it
+    rows = _pack_rows(order, size, links, gap, wrap=wrap, grow=130 + gap_x) if order else []
+    index = {b: k for k, b in enumerate(order)}
+    where = {i: (r, index[b]) for r, row in enumerate(rows) for b in row for i in ([b] if b in by_id else rel[b])}
+
+    out, grown, top, width = {}, {}, 0, 0
+    for row in rows:
+        row_h = max(size[b][1] for b in row)
+        x = 0
+        for b in row:
+            w, h = size[b]
+            if b in rel and b not in by_id:  # a group of operators outside frames, from the row's top
+                for i, (dx, dy) in rel[b].items():
+                    out[i] = (x + dx, top + dy)
+            else:
+                out[b] = (x, top - row_h)
+                grown[b] = (w, row_h)
+            x += w + gap
+        width = max(width, x - gap)
+        top -= row_h + gap
+    if unwired:
+        limit = row_width or max(width, 1200)
+        x, row_h = 0, 0
+        for i in unwired:
+            w, h = _block(by_id[i])
+            if x > 0 and x + w > limit:
+                top -= row_h + gap_y
+                x, row_h = 0, 0
+            host, docks = _boxes(by_id[i], (w, h), (x, w, top), 'left', 'right')
+            out[i] = (host[0], host[1])
+            for d, box in zip(by_id[i].get('docked') or [], docks):
+                out[d['id']] = (box[0], box[1])
+            x += w + gap_x
+            width = max(width, x - gap_x)
+            row_h = max(row_h, h)
+        top -= row_h + gap
+    return ({i: (int(round(x)), int(round(y))) for i, (x, y) in out.items()}, grown, where,
+            (width, -(top + gap)))
+
+
+def layout_framed(nodes, edges, frames, origin=(0, 0), gap_x=LAYOUT_GAP_X, gap_y=LAYOUT_GAP_Y, row_width=None,
+                  pack=False, info=None, refs=()):
     """
     layout() with annotations. Each frame's members are laid out together inside it, under
     its title and body text; the frame then takes part in the layout around it as one block.
     Frames can hold frames. A wire between a frame's members and the outside keeps a lane
     through the frame, so it doesn't cross the members on its way.
 
+    With `pack`, the frames at the top are placed in rows like text (see _pack): True takes
+    whichever of modes 'groups' and 'frames' scores better (layout_cost); a mode name uses
+    that one, and 'wrap' lets wires run from one row to the next. `info`, a dict, then gets
+    'run_back': the edges that run from one row to another or back along a row. `refs` are
+    (from, to) pairs of nodes that only set the order frames read in, such as a Select
+    naming its source.
+
     `frames` is [{'id', 'members': [node or frame ids], 'title', 'body', 'title_h', 'x', 'y',
     'w', 'h'}], x to h its current box (for the reading order, and the size of a frame with
     no members, which stays as it is). Returns ({id: (x, y)} for nodes, docks and frames,
     {frame id: (x, y, w, h)}).
     """
+    if pack is True:
+        tries = []
+        for mode in ('groups', 'frames'):
+            found = {}
+            got = layout_framed(nodes, edges, frames, origin, gap_x, gap_y, row_width, mode, found, refs)
+            tries.append((layout_cost(nodes, edges, frames, *got), len(tries), got, found))
+        _, _, got, found = min(tries)
+        if info is not None:
+            info.update(found)
+        return got
     by_id = {n['id']: n for n in nodes}
     fr = {f['id']: f for f in frames}
     parent = {}
@@ -1006,12 +1264,26 @@ def layout_framed(nodes, edges, frames, origin=(0, 0), gap_x=LAYOUT_GAP_X, gap_y
                 weights.setdefault(B, {})
                 weights[B][A] = weights[B].get(A, 0) + 1
         level = [dict(n, weights=weights[n['id']]) if n['id'] in weights else n for n in level]
-        pos = layout(level + list(phantoms.values()), level_edges, (0, 0), gap_x, gap_y,
-                     row_width if c is None else None)
+        tops = [x for x in kids[c] if x in fr]
+        if c is None and pack and tops:
+            level_refs = [(under(a, None), under(b, None)) for a, b in refs]
+            level_refs = [(a, b) for a, b in level_refs if a is not None and b is not None]
+            pos, grown, where, _ = _pack(level, level_edges, tops, gap_x, gap_y, row_width, mode=pack,
+                                         refs=level_refs)
+            size.update(grown)
+            if info is not None:
+                # Wires from one row to another, or back along a row against the order
+                spot = lambda x: where.get(under(x, None))
+                info['run_back'] = [e for e in edges if spot(e[0]) and spot(e[1]) and (
+                    spot(e[0])[0] != spot(e[1])[0] or spot(e[1])[1] < spot(e[0])[1])]
+        else:
+            pos = layout(level + list(phantoms.values()), level_edges, (0, 0), gap_x, gap_y,
+                         row_width if c is None else None)
         boxes = {}
         for n in level:
             x, y = pos[n['id']]
-            boxes[n['id']] = (x, y, x + n['w'], y + n['h'])
+            w, h = size[n['id']] if n['id'] in fr else (n['w'], n['h'])
+            boxes[n['id']] = (x, y, x + w, y + h)
             for d in n.get('docked') or []:
                 dx, dy = pos[d['id']]
                 boxes[d['id']] = (dx, dy, dx + d['w'], dy + d['h'])
@@ -1044,6 +1316,92 @@ def layout_framed(nodes, edges, frames, origin=(0, 0), gap_x=LAYOUT_GAP_X, gap_y
 
     place(None, origin[0], origin[1])
     return out, frame_boxes
+
+
+def layout_cost(nodes, edges, frames, pos, framed):
+    """
+    How good a layout_framed() result is, lower better: its box over the area of what it
+    holds, a penalty past PACK_RATIO wide or PACK_TALL narrow, and PACK_BACK for each wire
+    that runs over an operator or over a frame's title and body.
+    """
+    by_id = {n['id']: n for n in nodes}
+    preds, _, nin = _edges_and_inputs(by_id, edges)
+    boxes, area = {}, 0
+    for n in nodes:
+        x, y = pos[n['id']]
+        boxes[n['id']] = (x, y, x + n['w'], y + n['h'])
+        area += n['w'] * n['h']
+        for d in n.get('docked') or []:
+            dx, dy = pos[d['id']]
+            boxes[d['id']] = (dx, dy, dx + d['w'], dy + d['h'])
+            area += d['w'] * d['h']
+    fr = {f['id']: f for f in frames}
+    heads = []
+    for f, (x, y, w, h) in framed.items():
+        head = frame_header(fr[f].get('title'), fr[f].get('body'), w, fr[f].get('title_h') or FRAME_TITLE)
+        heads.append((x, y + h - head, x + w, y + h))
+    every = list(boxes.values()) + [(x, y, x + w, y + h) for x, y, w, h in framed.values()]
+    if not every:
+        return 0
+    width = max(b[2] for b in every) - min(b[0] for b in every)
+    height = max(b[3] for b in every) - min(b[1] for b in every)
+    hits = 0
+    for b in by_id:
+        for a, k in preds[b]:
+            pts = wire_points(boxes[a], boxes[b], k, nin[b])
+            hits += sum(1 for o, box in boxes.items() if o not in (a, b) and wire_crosses(pts, box))
+            hits += sum(1 for box in heads if wire_crosses(pts, box))
+    return _shape_cost(width, height, area) + PACK_BACK * hits
+
+
+def plan_selects(nodes, edges, frames, refs=(), can_select=None, size=(130, 90)):
+    """
+    For td_arrange's selects: the wires a Select should stand in for, so frames can wrap into
+    rows with no wire running back. A Select goes in the frame of what the wire feeds, one per
+    source and frame. Only worth it when the result scores better (layout_cost, each Select
+    counting PACK_BACK) than the layout without any. `can_select(source id)` says whether a
+    source's family has a Select. Returns {'wires': [(from, to, input)], 'selects': count,
+    'size': (w, h) of the layout with them}, with no wires when it isn't worth it.
+    """
+    nothing = {'wires': [], 'selects': 0, 'size': None}
+    if not frames:
+        return nothing
+    plain = layout_framed(nodes, edges, frames, pack=True, refs=refs)
+    info = {}
+    layout_framed(nodes, edges, frames, pack='wrap', info=info, refs=refs)
+    wires = [e for e in info.get('run_back', []) if can_select is None or can_select(e[0])]
+    if not wires:
+        return nothing
+    owner = {}
+    for f in frames:
+        for m in f['members']:
+            owner.setdefault(m, f['id'])
+    nodes2, frames2 = [dict(n) for n in nodes], [dict(f, members=list(f['members'])) for f in frames]
+    by_frame = {f['id']: f for f in frames2}
+    gone = set((e[0], e[1], e[2] if len(e) > 2 else None) for e in wires)
+    edges2 = [e for e in edges if (e[0], e[1], e[2] if len(e) > 2 else None) not in gone]
+    refs2, stand = list(refs), {}
+    for e in wires:
+        a, b = e[0], e[1]
+        key = (a, owner.get(b))
+        if key not in stand:
+            stand[key] = ('select', a, owner.get(b))
+            near = next((n for n in nodes if n['id'] == b), {'x': 0, 'y': 0})
+            nodes2.append({'id': stand[key], 'x': near['x'] - 1, 'y': near['y'], 'w': size[0], 'h': size[1],
+                           'nin': 1, 'docked': []})
+            if owner.get(b) in by_frame:
+                by_frame[owner[b]]['members'].append(stand[key])
+            refs2.append((a, stand[key]))
+        edges2.append((stand[key], b, e[2] if len(e) > 2 else None))
+    wrapped = layout_framed(nodes2, edges2, frames2, pack=True, refs=refs2)
+    if layout_cost(nodes2, edges2, frames2, *wrapped) + PACK_BACK * len(stand) >= layout_cost(nodes, edges, frames, *plain):
+        return nothing
+    every = [(x, y, x + w, y + h) for x, y, w, h in wrapped[1].values()]
+    for n in nodes2:
+        x, y = wrapped[0][n['id']]
+        every.append((x, y, x + n['w'], y + n['h']))
+    return {'wires': wires, 'selects': len(stand),
+            'size': (max(b[2] for b in every) - min(b[0] for b in every), max(b[3] for b in every) - min(b[1] for b in every))}
 
 
 def wire_order(ids, edges):

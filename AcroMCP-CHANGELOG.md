@@ -10,7 +10,7 @@ All notable changes to this project will be documented in this file.
   - If some fail, the call fails and says which were set.
 - **`td_get_par` is now part of `td_op`:**
   - `pars` (a name pattern such as `resolution*` or `tx ty`) gives the matching parameters in full: value, default, label, style, page, menu items with their labels, limits, and any expression, bind or export.
-  - `type` instead of a path gives an operator type's parameters before one exists. It reads them from a probe operator that's made once in a component that doesn't cook, and removed two frames later.
+  - `type` instead of a path gives an operator type's parameters before one exists. It reads them from a probe operator that's made once in a component that doesn't cook, and removed two frames later. A parameter whose value can't be worked out there (a Select DAT's row range) gives its error instead.
 - **New `td_dat` reads and edits DATs:**
   - It reads text by lines or a table by rows.
   - It replaces everything or a range of lines, or finds and replaces every match. Finding nothing is a failed call.
@@ -31,9 +31,17 @@ All notable changes to this project will be documented in this file.
   - wires kept off operators: a wire that skips columns keeps a lane clear, long wires run straight, and each docked row runs to whichever side of its host keeps wires off it. On the trial networks, wires crossing docked DATs fell from 47 to 5 and wires crossing other operators from 114 to 0;
   - docked DATs back under their host, in TouchDesigner's order;
   - unwired operators in rows underneath;
-  - for a whole network, each annotation's operators together inside it, and the annotation resized around them.
+  - for a whole network, each annotation's operators together inside it, and the annotation resized around them;
+  - annotations in rows like text, in the order data flows between them, no wider than about twice the height.
+    Frames in a row line up at the top and match heights. A row never breaks where a wire would run back, so a
+    long chain of groups stays one row, and the reply then says what `selects` would do;
+  - `selects: true` lets the rows wrap: a Select of the source stands in for each wire that would run back, in
+    the group it feeds. Only when that comes out tidier, and in one undo step. On the trial networks, our fluid
+    simulation went from 6.4:1 wide to 1.1:1 with 3 Selects, with no wire over an operator or a title.
 - **`td_build` frames groups with annotations** (`annotate`: a title, an optional body and colour, and the operators):
   - each group is laid out together inside its annotation, which is sized for its title and body;
+  - colours are muted named ones (`blue`, `green`, `amber`, ...), one per kind of work; a new annotation without
+    one takes the next colour not used in the network;
   - a re-run with the same title updates it, and `ops` can be left out to frame operators that already exist;
   - operators that are spread out when they're framed are gathered together into clear space;
   - the annotation remembers what it frames, so `td_arrange` keeps exactly those operators inside it;

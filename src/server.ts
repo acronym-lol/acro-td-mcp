@@ -95,9 +95,9 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
     {
       title: "Execute Python",
       description:
-        "Run Python in TouchDesigner. Returns the value of a lone expression, or of the last line if it's an " +
-        "expression, like a notebook cell. print() comes back as stdout; an exception fails the call with its " +
-        "traceback. me is from_op, and relative op() and parent() resolve from it.",
+        "Run Python in TouchDesigner like a notebook cell: returns the last line's value if it's an expression. " +
+        "print() comes back as stdout; an exception fails the call with its traceback. me is from_op; relative " +
+        "op() and parent() resolve from it.",
       inputSchema: {
         code: z.string().describe("Python code"),
         from_op: z.string().optional().describe("Operator the code runs as (me); default '/'"),
@@ -274,8 +274,8 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
     {
       title: "Build Operators",
       description:
-        "Create, set and wire operators in one call, placed tidily. Checked before anything changes; " +
-        "existing names are updated, so re-running is safe.",
+        "Create, set and wire operators in one call, placed tidily. All checked first; existing names are " +
+        "updated, so re-runs are safe.",
       inputSchema: {
         parent: z.string().describe("COMP to build in"),
         ops: z.array(z.object({
@@ -288,6 +288,7 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
         annotate: z.array(z.object({
           title: z.string(),
           body: z.string().optional(),
+          color: z.enum(["blue", "green", "amber", "purple", "teal", "red", "grey"]).optional(),
           ops: z.array(z.string()),
         })).optional(),
       },
@@ -302,14 +303,15 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
       title: "Arrange Network",
       description:
         "Tidy a COMP's network, or just the named operators: wires left to right, clear of operators, " +
-        "annotations kept.",
+        "annotations in rows.",
       inputSchema: {
         path: z.string().describe("COMP path"),
         ops: z.array(z.string()).optional().describe("Only these"),
+        selects: z.boolean().optional().describe("Wrap rows: Selects replace wires that run back"),
       },
       annotations: { ...WRITES, idempotentHint: true },
     },
-    async ({ path, ops }) => ok(await client.arrange(path, ops))
+    async ({ path, ops, selects }) => ok(await client.arrange(path, ops, selects))
   );
 
   server.registerTool(

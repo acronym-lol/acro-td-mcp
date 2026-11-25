@@ -36,7 +36,7 @@
     {
       "name": "td_execute",
       "title": "Execute Python",
-      "description": "Run Python in TouchDesigner. Returns the value of a lone expression, or of the last line if it's an expression, like a notebook cell. print() comes back as stdout; an exception fails the call with its traceback. me is from_op, and relative op() and parent() resolve from it.",
+      "description": "Run Python in TouchDesigner like a notebook cell: returns the last line's value if it's an expression. print() comes back as stdout; an exception fails the call with its traceback. me is from_op; relative op() and parent() resolve from it.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -378,7 +378,7 @@
     {
       "name": "td_build",
       "title": "Build Operators",
-      "description": "Create, set and wire operators in one call, placed tidily. Checked before anything changes; existing names are updated, so re-running is safe.",
+      "description": "Create, set and wire operators in one call, placed tidily. All checked first; existing names are updated, so re-runs are safe.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -440,6 +440,18 @@
                 "body": {
                   "type": "string"
                 },
+                "color": {
+                  "type": "string",
+                  "enum": [
+                    "blue",
+                    "green",
+                    "amber",
+                    "purple",
+                    "teal",
+                    "red",
+                    "grey"
+                  ]
+                },
                 "ops": {
                   "type": "array",
                   "items": {
@@ -470,7 +482,7 @@
     {
       "name": "td_arrange",
       "title": "Arrange Network",
-      "description": "Tidy a COMP's network, or just the named operators: wires left to right, clear of operators, annotations kept.",
+      "description": "Tidy a COMP's network, or just the named operators: wires left to right, clear of operators, annotations in rows.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -484,6 +496,10 @@
             "items": {
               "type": "string"
             }
+          },
+          "selects": {
+            "description": "Wrap rows: Selects replace wires that run back",
+            "type": "boolean"
           }
         },
         "required": [

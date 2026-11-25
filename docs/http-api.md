@@ -363,10 +363,10 @@ The body can also take `"arrange": false`, and `annotate`:
 
 ```json
 "annotate": [{"title": "Source", "body": "Noise, levelled to half.", "ops": ["noise1", "level1"],
-              "color": [0.3, 0.35, 0.45]}]
+              "color": "blue"}]
 ```
 
-Each entry makes or updates an annotation named `annot_` plus its title, framing `ops` (operators this build makes or ones already in the network; each in one annotation) with room for its title and body. `body` and `color` (`[r, g, b]`, 0 to 1) are optional; a new annotation gets TouchDesigner's grey. With `annotate`, the build's own `ops` can be left out, to frame operators that already exist.
+Each entry makes or updates an annotation named `annot_` plus its title, framing `ops` (operators this build makes or ones already in the network; each in one annotation) with room for its title and body. `body` and `color` are optional. `color` is a name from `acromcp_core.FRAME_COLORS` (`blue`, `green`, `amber`, `purple`, `teal`, `red`, `grey`) or `[r, g, b]`, 0 to 1; a new annotation without one takes the first of those colours no other annotation in the network has. With `annotate`, the build's own `ops` can be left out, to frame operators that already exist.
 
 The annotation stores the names it frames (`fetch('acromcp_framed')`), and `/api/arrange` keeps exactly those inside it. If a fitted annotation would cover another annotation or an operator it doesn't frame, its operators are gathered: laid out together inside it and moved to clear space near where they were, the rest of the network staying put. The reply lists those under `gathered`.
 
@@ -384,7 +384,7 @@ The annotation stores the names it frames (`fetch('acromcp_framed')`), and `/api
 
 ### `POST /api/arrange` — Tidy a Network
 
-**Body:** `{"path": "/project1"}`, or with `"ops": ["a", "b"]` for just those operators.
+**Body:** `{"path": "/project1"}`, or with `"ops": ["a", "b"]` for just those operators. `"selects": true` lets annotation rows wrap (below).
 
 **The layout** (`acromcp_core.layout`) keeps wires off operators:
 - Wired operators go in columns, left to right in wire order, and a source sits just left of what it feeds.
@@ -396,9 +396,15 @@ The annotation stores the names it frames (`fetch('acromcp_framed')`), and `/api
 
 **Annotations** (`acromcp_core.layout_framed`): for a whole network, each annotation's operators are laid out together inside it and it's resized around them. An annotation `/api/build` made holds the operators it stored. Any other holds what TouchDesigner says is inside it (`enclosedBy`), each operator going to the smallest annotation around it; an annotation inside another that `/api/build` didn't make stays inside. Wires to and from outside keep lanes through the frame, and a frame lines up first with the frame that sends it the most wires.
 
+**Rows** (`layout_framed(pack=True)`): the annotations at the top of a whole network are placed like text, in rows from the top, left to right in the order data flows between them. That order follows wires and also parameters that name an operator in another group (`Par.isOP`, as a Select's does), but not a Feedback operator's, which points back round its loop; groups with no links go last. The rows are the split that best keeps the whole compact and no wider than `PACK_RATIO` (2) times its height. Annotations placed on their own line up at the top of their row and stretch to its height.
+
+A row never breaks where a wire would run back to the next row, so it tries two ways and keeps the one `layout_cost` scores better: each wired group of annotations kept whole and laid out as above (mode `groups`), or each annotation placed on its own (`frames`). The score is the layout's box over the area of what it holds, a penalty past 2:1 wide or 0.75:1 narrow, and `PACK_BACK` (0.25) for each wire over an operator or over an annotation's title and body.
+
+**Selects** (`plan_selects`): with `"selects": true`, it also lays the annotations out on their own with rows free to wrap (mode `wrap`, where each wire running back from one row to another, or back along a row, costs `PACK_BACK`, and the annotation it feeds is counted wider by a Select). Each such wire becomes a Select of its source in the annotation of what it feeds, one per source and annotation: `select<FAMILY>` named `select_<source>`, its `top`, `chops`, `pop`, `sops` or `selectmat` parameter naming the source, wired into each input the source fed, and added to the annotation's stored list. Only TOP, CHOP, POP, SOP and MAT sources get one, and only when the layout with the Selects, each one counting `PACK_BACK`, scores better than the layout without. Without `selects`, a whole network laid out wider than 2:1 gets a `hint` saying what it would do.
+
 A whole network keeps its top-left corner. Named operators move to the nearest clear spot, and annotations stay where they are.
 
-**Reply:** `{"path", "arranged", "size", "annotations"}` and any `check`.
+**Reply:** `{"path", "arranged", "size", "annotations"}`, `selects` (the names made) or `hint`, and any `check`.
 
 ---
 
