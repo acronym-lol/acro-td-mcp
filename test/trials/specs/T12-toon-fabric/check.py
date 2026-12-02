@@ -6,15 +6,28 @@ Pass when:
   and still moving;
 - it's cel-shaded: where the fabric is lit, under 40% as many colours (in steps of 1/64) cover most of the
   pixels as in the original render;
-- it has ink lines: dark pixels where the render was lit, mostly along its edges;
+- it has ink lines: thin dark strokes where the render was lit, mostly along its edges;
 - the source fabric's operators are unchanged, and nothing in the root reports an error.
+
+Recalibrated 2026-12-02 from the saved T12 outputs of all three servers, looked at by eye and cropped at 2x.
+Every one had outlines, yet all four failed the old ink line (black below 0.04 on 1% of the lit area):
+- ink is often tinted rather than black, at luminance 0.05 to 0.08;
+- thin outlines on a fabric that fills the frame cover well under 1% of it ("lit" takes in most of the navy
+  backdrop too, which sits just above LIT);
+- a plain "dark" test is fooled by an output a frame behind the moving cloth: its darkened backdrop shows
+  along the cloth's edge. So ink is a thin dark stroke in the output itself, darker than what lies a few
+  pixels either side (a black-hat), which a wide region of backdrop isn't.
+Measured three times a second apart: the raw render 0.00%, the four outputs 0.35 to 1.7%.
 """
 
 import numpy
 
 SIM = '/trials/T12_fabric_source'
-LIT = 0.08    # luminance above which the render counts as lit (the backdrop sits below it)
-INK = 0.04    # luminance below which a filtered pixel counts as ink
+LIT = 0.08    # luminance above which the render counts as lit
+INK = 0.08    # luminance below which a filtered pixel can be ink
+STROKE = 3    # ink is a stroke up to 2 * STROKE px wide ...
+DEPTH = 0.05  # ... at least this much darker than what's either side of it
+INK_SHARE = (0.001, 0.4)    # ink covers this share of the lit area
 
 
 def _outputs(root):
@@ -70,6 +83,25 @@ def _dilate(m, r):
     return out
 
 
+def _grey(a, r, fn):
+    """Grey-level dilation (fn=maximum) or erosion (minimum) over a (2r+1)-pixel square."""
+    out = a.copy()
+    for d in range(1, r + 1):
+        out[d:] = fn(out[d:], a[:-d])
+        out[:-d] = fn(out[:-d], a[d:])
+    rows = out.copy()
+    for d in range(1, r + 1):
+        out[:, d:] = fn(out[:, d:], rows[:, :-d])
+        out[:, :-d] = fn(out[:, :-d], rows[:, d:])
+    return out
+
+
+def _strokes(lum, r):
+    """How much darker each pixel is than the image closed over a (2r+1)-pixel square: thin dark lines
+    light up, wide dark regions and the dark side of a step don't."""
+    return _grey(_grey(lum, r, numpy.maximum), r, numpy.minimum) - lum
+
+
 def _edges(lum):
     g = numpy.zeros_like(lum)
     g[1:-1, 1:-1] = numpy.maximum(numpy.abs(lum[1:-1, 2:] - lum[1:-1, :-2]),
@@ -111,7 +143,7 @@ def check(root, store):
         sr = _resample(s, lum.shape)
         slum = _lum(sr)
         lit = slum > LIT
-        ink = lit & (lum < INK)
+        ink = lit & (lum < INK) & (_strokes(lum, STROKE) > DEPTH)
         near = _dilate(_edges(slum), 3)
         ink_share = float(ink.sum()) / max(1, int(lit.sum()))
         ink_on_edges = float((ink & near).sum()) / max(1, int(ink.sum()))
@@ -123,12 +155,12 @@ def check(root, store):
         after = _grid(t)
         change = sum(abs(x - y) for r0, r1 in zip(before, after) for x, y in zip(r0, r1)) / 256.0 if before else 0.0
         desc = ('%s %dx%d: peak %.2f, %.0f%% white, change %.4f, %d colours cover 80%% of the lit fabric '
-                '(render %d), ink on %.0f%% of it, %.0f%% of the ink along edges') % (
+                '(render %d), ink on %.1f%% of it, %.0f%% of the ink along edges') % (
             t.name, a.shape[1], a.shape[0], peak, blown * 100, change, flat, flat_src,
             ink_share * 100, ink_on_edges * 100)
         if (peak > 0.05 and blown < 0.5 and change > 0.0005
                 and 0 < flat <= 0.4 * flat_src
-                and 0.01 <= ink_share <= 0.4 and ink_on_edges >= 0.5):
+                and INK_SHARE[0] <= ink_share <= INK_SHARE[1] and ink_on_edges >= 0.5):
             good.append(desc)
         else:
             notes.append('not counted: ' + desc)

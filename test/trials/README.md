@@ -89,7 +89,7 @@ ACRO_TD_LIVE=1 ACRO_TD_TRIAL_PROJECT=C:\path\to\copy node test/trials/run.ts --r
 
 | | AcroMCP (this branch) | TDMCP 1.1.58 | Envoy (Embody 6.3.8) |
 | --- | --- | --- | --- |
-| Passed | 11 of 12 | 10 of 12 (7 before the check fixes) | 11 of 12 (10 before) |
+| Passed | 12 of 12 (11 before the check fixes) | 10 of 12 (7 before) | 12 of 12 (10 before) |
 | Total cost | $12.22 | $18.74 | $24.20 |
 | Total time | 44 min | 45 min | 47 min |
 | Input tokens, cache included | 18.8M | 37.3M | 50.0M |
@@ -97,8 +97,9 @@ ACRO_TD_LIVE=1 ACRO_TD_TRIAL_PROJECT=C:\path\to\copy node test/trials/run.ts --r
 | Bytes the model reads at connect | 7,589 (18 tools) | 43,272 (26 tools, 9.2 KB of instructions) | 83,782 (70 tools) |
 
 - **Fails:**
-  - **All three servers** failed T12, the toon filter, on its ink-line test, so that check likely needs recalibrating.
-  - **TDMCP** also failed T11, on glyph contrast.
+  - **TDMCP** failed T11, on glyph contrast, and T12, the toon filter, on colour count: its backdrop keeps a
+    smooth glow, so it uses over half as many colours as the render, against a limit of 40%.
+  - **All three** first failed T12 on its ink-line test, which was miscalibrated (see the fixes below).
 - **Same setup for all three:**
   - The same scene, model and checks.
   - Each competitor gets its own kit: TDMCP's 19 skills, and Envoy's generated `CLAUDE.md`, `AGENTS.md`, rules and skills.
@@ -110,7 +111,10 @@ ACRO_TD_LIVE=1 ACRO_TD_TRIAL_PROJECT=C:\path\to\copy node test/trials/run.ts --r
   - **T02 and T04:** annotations no longer count as overlaps. Envoy's Embot mascot is drawn from them.
   - **T06:** tz is judged by its rate, so a Speed CHOP counts.
   - **T08:** the synced file moved into the project folder. TDMCP refuses by design to edit one outside it.
-- **Which results changed:** TDMCP's T04 and Envoy's T02 were re-judged from their saved networks. TDMCP's T06 and T08 were run again, as run 2.
+  - **T12 (2026-12-02):** ink is a thin dark stroke below 0.08 on 0.1% of the lit area, not black below 0.04 on
+    1%. All three outputs had outlines when looked at closely; they were tinted, thin, and on a fabric that
+    fills the frame. The reasoning is in its `check.py`.
+- **Which results changed:** TDMCP's T04, Envoy's T02 and all three T12s were re-judged from their saved networks. TDMCP's T06 and T08 were run again, as run 2.
 - **One run each:** the pass counts are within run-to-run noise. The cost gap is consistent, though: ours was the cheapest on 11 of the 12 trials.
 
 ## Writing a trial
