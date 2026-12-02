@@ -2,7 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [2.0.0] - 2026-12-02
+- **Breaking, for anything that names tools or their inputs** (an agent reads the new list when it connects, but allow-lists, scripts and prompts that name tools need updating):
+  - `td_top_preview` and `td_panel_preview` are replaced by `td_view`.
+  - `td_get_par` is now part of `td_op` (`pars`, `type`).
+  - `td_pane` and `td_selection` are now `td_editor`.
+  - `td_bounds` and `td_find_empty` are now part of `td_layout` (`space`).
+  - `td_set_par` takes a map, `pars`, instead of `name` and `value`.
+  - `td_panel_click` takes `clicks` and `button` instead of `clickCount` and three button flags.
+  - A failure is now a failed call, not a normal result that holds the error.
 - **`td_set_par` takes a map** (`pars`), set in one undo step.
   - A value is a constant (a menu takes an item's name or label), `{expr}`, `{bind}`, `{reset: true}`, `{pulse: true}` or `{unbind: true}`.
   - A sequence's name takes a list of blocks, e.g. `vec: [{name: "uTime", valuex: {expr: "absTime.seconds"}}]`, and sets the block count.

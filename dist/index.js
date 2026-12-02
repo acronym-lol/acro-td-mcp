@@ -43273,7 +43273,7 @@ var VALID_TOPICS = [
   "python",
   "ui"
 ];
-var VERSION = true ? "1.2.1" : "dev";
+var VERSION = true ? "2.0.0" : "dev";
 var INSTRUCTIONS = `Tools for the running TouchDesigner (TD). td_guide has workflows and reference; td_help has the official page for an operator or class.
 Traps:
 - Parameter names are the internal ones (resolutionw, not Resolution); menus take the item name. A wrong name gets the closest ones.
