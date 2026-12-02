@@ -110,6 +110,14 @@ class FollowGlide(unittest.TestCase):
         self.assertEqual(core.follow_frames(-1, 60), 0)
         self.assertEqual(core.follow_frames(None, 60), 0)
 
+    def test_timed_by_the_clock(self):
+        # However few frames TD draws, the glide is as far along as the time says, and ends on time
+        self.assertEqual(core.glide_fraction(0.25, 0.5), 0.5)
+        self.assertEqual(core.glide_fraction(0.6, 0.5), 1.0)
+        self.assertEqual(core.glide_fraction(-0.1, 0.5), 0.0)
+        self.assertEqual(core.glide_fraction(0.1, 0), 1.0)
+        self.assertEqual(core.glide_fraction(0.1, None), 1.0)
+
     def test_starts_and_ends_exactly(self):
         a, b = (0.0, 0.0, 1.0), (500.0, -300.0, 0.25)
         for got, want in ((core.follow_step(a, b, 0), a), (core.follow_step(a, b, 1), b)):

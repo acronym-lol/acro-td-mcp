@@ -6,6 +6,7 @@ import os
 import secrets
 import sys
 import tempfile
+from time import perf_counter
 import traceback
 
 from CallbacksExt import CallbacksExt
@@ -1507,15 +1508,18 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
                 core.PARAM_PANEL_PX if pane.showParameters else 0, entering)
             if not view:
                 return
-            frames = 0 if entering else core.follow_frames(self._followTime(), op('/ui').time.rate)
-            if frames <= 1:
+            seconds = 0 if entering else self._followTime()
+            rate = max(1.0, float(op('/ui').time.rate))
+            if core.follow_frames(seconds, rate) <= 1:
                 self._followAnim = None
                 pane.x, pane.y, pane.zoom = view
                 return
             now = (pane.x, pane.y, pane.zoom)
-            anim = {'pane': pane.id, 'from': now, 'to': view, 'frames': frames, 'last': now}
+            # Timed from a frame ago, so this frame already moves the view
+            anim = {'pane': pane.id, 'from': now, 'to': view, 'seconds': seconds,
+                    'start': perf_counter() - 1.0 / rate, 'last': now}
             self._followAnim = anim
-            self._followGlide(anim, 1)
+            self._followGlide(anim)
         except Exception:
             print(traceback.format_exc())
 
@@ -1523,11 +1527,13 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
         par = getattr(self.ownerComp.par, 'Followtime', None)
         return par.eval() if par is not None else 0
 
-    def _followGlide(self, anim, step):
+    def _followGlide(self, anim):
         """
-        One frame of a glide, then schedule the next on the UI clock. It stops when a newer
-        glide replaces it, Follow is turned off, or the pane isn't where the last step left
-        it: someone panned, zoomed or changed network, and Follow doesn't fight them.
+        One frame of a glide, then schedule the next on the UI clock. Each step goes as far as
+        the time since the start says, so the glide ends after Follow Time however slowly TD
+        is drawing. It stops when a newer glide replaces it, Follow is turned off, or the pane
+        isn't where the last step left it: someone panned, zoomed or changed network, and
+        Follow doesn't fight them.
         """
         if self._followAnim is not anim:
             return
@@ -1537,13 +1543,13 @@ class AcroMCP(CallbacksExt, AcroVersionExt):
                     or core.view_moved(anim['last'], (pane.x, pane.y, pane.zoom))):
                 self._followAnim = None
                 return
-            pane.x, pane.y, pane.zoom = core.follow_step(anim['from'], anim['to'], step / anim['frames'])
+            t = core.glide_fraction(perf_counter() - anim['start'], anim['seconds'])
+            pane.x, pane.y, pane.zoom = core.follow_step(anim['from'], anim['to'], t)
             anim['last'] = (pane.x, pane.y, pane.zoom)
-            if step >= anim['frames']:
+            if t >= 1.0:
                 self._followAnim = None
                 return
-            run('args[0]._followGlide(args[1], args[2])', self, anim, step + 1,
-                delayRef=op('/ui'), delayFrames=2)
+            run('args[0]._followGlide(args[1])', self, anim, delayRef=op('/ui'), delayFrames=2)
         except Exception:
             self._followAnim = None
             print(traceback.format_exc())

@@ -189,7 +189,7 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
       description:
         "See any operator: a TOP's image, or the viewer of a CHOP, SOP, DAT or panel. Says when the image is blank.",
       inputSchema: {
-        path: z.string().describe("Operator path"),
+        path: z.string(),
         size: z.enum(["small", "medium", "large"]).optional().describe("256, 512 (default) or 1024 px"),
         delay_frames: z.number().optional().describe("Frames to wait first"),
         pulse: z.array(z.string()).optional().describe("Pulse these first: '/path/op.par'"),
@@ -212,7 +212,7 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
         "Numbers, not a picture: a TOP's mean, range and grid of colours; CHOP channel stats; point counts; " +
         "a DAT's first rows.",
       inputSchema: {
-        path: z.string().describe("Operator path"),
+        path: z.string(),
         grid: z.number().optional().describe("TOP grid cells per side; default 4"),
         compare_to: z.string().optional().describe("Same-family operator to diff against"),
       },
@@ -227,10 +227,10 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
       title: "Panel Click",
       description: "Click a panel COMP at u,v: 0 to 1 from its bottom-left.",
       inputSchema: {
-        path: z.string().describe("Panel COMP path"),
+        path: z.string(),
         u: z.number(),
         v: z.number(),
-        clicks: z.number().optional().describe("Default 1"),
+        clicks: z.number().optional(),
         button: z.enum(["left", "middle", "right"]).optional(),
       },
       annotations: WRITES,
@@ -305,7 +305,7 @@ export function createServer(client: AcroMCPClient, options: ServerOptions = {})
         "Tidy a COMP's network, or just named operators: wires left to right, clear of operators, " +
         "annotations in rows, Selects for wires running back.",
       inputSchema: {
-        path: z.string().describe("COMP path"),
+        path: z.string(),
         ops: z.array(z.string()).optional().describe("Only these"),
         selects: z.boolean().optional().describe("false keeps them"),
       },

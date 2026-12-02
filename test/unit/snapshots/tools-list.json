@@ -214,8 +214,7 @@
         "type": "object",
         "properties": {
           "path": {
-            "type": "string",
-            "description": "Operator path"
+            "type": "string"
           },
           "size": {
             "description": "256, 512 (default) or 1024 px",
@@ -262,8 +261,7 @@
         "type": "object",
         "properties": {
           "path": {
-            "type": "string",
-            "description": "Operator path"
+            "type": "string"
           },
           "grid": {
             "description": "TOP grid cells per side; default 4",
@@ -294,8 +292,7 @@
         "type": "object",
         "properties": {
           "path": {
-            "type": "string",
-            "description": "Panel COMP path"
+            "type": "string"
           },
           "u": {
             "type": "number"
@@ -304,7 +301,6 @@
             "type": "number"
           },
           "clicks": {
-            "description": "Default 1",
             "type": "number"
           },
           "button": {
@@ -487,8 +483,7 @@
         "type": "object",
         "properties": {
           "path": {
-            "type": "string",
-            "description": "COMP path"
+            "type": "string"
           },
           "ops": {
             "description": "Only these",

@@ -43410,7 +43410,7 @@ function createServer(client, options = {}) {
       title: "View Operator",
       description: "See any operator: a TOP's image, or the viewer of a CHOP, SOP, DAT or panel. Says when the image is blank.",
       inputSchema: {
-        path: external_exports.string().describe("Operator path"),
+        path: external_exports.string(),
         size: external_exports.enum(["small", "medium", "large"]).optional().describe("256, 512 (default) or 1024 px"),
         delay_frames: external_exports.number().optional().describe("Frames to wait first"),
         pulse: external_exports.array(external_exports.string()).optional().describe("Pulse these first: '/path/op.par'"),
@@ -43430,7 +43430,7 @@ function createServer(client, options = {}) {
       title: "Read Values",
       description: "Numbers, not a picture: a TOP's mean, range and grid of colours; CHOP channel stats; point counts; a DAT's first rows.",
       inputSchema: {
-        path: external_exports.string().describe("Operator path"),
+        path: external_exports.string(),
         grid: external_exports.number().optional().describe("TOP grid cells per side; default 4"),
         compare_to: external_exports.string().optional().describe("Same-family operator to diff against")
       },
@@ -43444,10 +43444,10 @@ function createServer(client, options = {}) {
       title: "Panel Click",
       description: "Click a panel COMP at u,v: 0 to 1 from its bottom-left.",
       inputSchema: {
-        path: external_exports.string().describe("Panel COMP path"),
+        path: external_exports.string(),
         u: external_exports.number(),
         v: external_exports.number(),
-        clicks: external_exports.number().optional().describe("Default 1"),
+        clicks: external_exports.number().optional(),
         button: external_exports.enum(["left", "middle", "right"]).optional()
       },
       annotations: WRITES
@@ -43513,7 +43513,7 @@ function createServer(client, options = {}) {
       title: "Arrange Network",
       description: "Tidy a COMP's network, or just named operators: wires left to right, clear of operators, annotations in rows, Selects for wires running back.",
       inputSchema: {
-        path: external_exports.string().describe("COMP path"),
+        path: external_exports.string(),
         ops: external_exports.array(external_exports.string()).optional().describe("Only these"),
         selects: external_exports.boolean().optional().describe("false keeps them")
       },

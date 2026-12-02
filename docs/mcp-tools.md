@@ -283,7 +283,8 @@ With `Follow` on (the component's MCP page; on by default), each write brings it
 **Timing:** it waits two frames on the UI clock, so it works with the timeline paused and stays clear of the frame that made the change.
 
 **Moving:**
-- Within a network it glides over `Follow Time` seconds (default 0.5; 0 jumps). Into another network it cuts.
+- Within a network it glides over `Follow Time` seconds (default 0.5; 0 jumps), timed by the clock, so a heavy
+  scene drawing at 15 fps still gets there on time, in fewer steps. Into another network it cuts.
 - It moves only when the work is out of view, zooms out to fit, and never zooms past 1.
 - It stops gliding the moment you pan, zoom or change network.
 

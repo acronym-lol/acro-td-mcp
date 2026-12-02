@@ -75,3 +75,18 @@ Phase 0 changed no behaviour, so its numbers stand for the pre-rework server.
 - **A regression found and fixed on the way:** the new-operator scan added in this rework made two passes over
   every operator on every `td_execute` (2.2 ms on 5,870 operators). It now runs only for code that names a method
   that makes operators (`create`, `copy`, `copyOPs`, `loadTox`, `paste`); a read is back to 0.025 ms inside TD.
+
+## Release check (2026-12-02, TD 2025.32820, a freshly started test instance)
+
+- **The model reads 7,880 bytes, against 7,909 before the rework.** The layout work (annotations, rows, Selects)
+  had taken it to 8,024. 144 bytes came back from parameter descriptions that only repeated the parameter's name
+  (`path` as "Operator path", `clicks` as "Default 1"). The unit test's budget is now 7,880.
+- **Replies and latency are as on 2026-11-23:** one frame per call, 101 frames for 100 calls. `td_health` (364
+  bytes) and `td_guide` (18.7 KB) are over the baseline for the reasons given above.
+- **Idle:** the Web Server DAT is still the only `/AcroMCP` operator that cooks, at 0.004 ms a frame.
+- **Frame CPU per request is unchanged.** The machine was noisier than for the baseline (idle median 7.4 ms against
+  3.7), so the burst's worst frame failed the 1.2× line again (14.3 against 6.3 ms). But a request still adds about
+  1.6 ms of frame CPU (burst median 9.1 against idle 7.4; the baseline's was 1.5), and the burst's worst frame is
+  barely above the idle worst (13.6 ms).
+- **Wait for a new test TouchDesigner to settle.** This scene takes over three minutes to load, and a run started
+  while its shaders were still compiling measured a 25 ms idle median.

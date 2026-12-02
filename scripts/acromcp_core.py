@@ -1849,6 +1849,20 @@ def follow_frames(seconds, rate):
         return 0
 
 
+def glide_fraction(elapsed, seconds):
+    """
+    How far through a glide of `seconds` it is after `elapsed` seconds, from 0 to 1.
+
+    By the clock, not by counting frames: a heavy scene that drops TouchDesigner to 15 fps
+    would otherwise stretch a half-second glide to two seconds.
+    """
+    try:
+        seconds = float(seconds)
+        return 1.0 if seconds <= 0 else max(0.0, min(1.0, float(elapsed) / seconds))
+    except (TypeError, ValueError):
+        return 1.0
+
+
 def ease_out_cubic(t):
     t = max(0.0, min(1.0, t))
     return 1.0 - (1.0 - t) ** 3
