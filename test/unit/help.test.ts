@@ -54,6 +54,14 @@ describe("page parsing", () => {
     assert.match(out, /- second/);
   });
 
+  test("a page whose wrapper is closed isn't taken for one big parameter", () => {
+    const closed = PAGE.replace('<div class="printfooter">', '</div></div>\n<div class="printfooter">');
+    const out = parseWikiPage(closed, "fallback");
+    assert.match(out, /^## Summary$/m);
+    assert.match(out, /^## Parameters - Noise Page$/m);
+    assert.match(out, /^\*\*Seed\*\* `seed` — Any number; changes the pattern\.$/m);
+  });
+
   test("drops edit links, the table of contents and the footer", () => {
     const out = parseWikiPage(PAGE, "fallback");
     assert.doesNotMatch(out, /\[edit\]/);
