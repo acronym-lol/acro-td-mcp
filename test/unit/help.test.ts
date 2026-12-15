@@ -62,6 +62,13 @@ describe("page parsing", () => {
     assert.match(out, /^\*\*Seed\*\* `seed` — Any number; changes the pattern\.$/m);
   });
 
+  test("reads the parameters of every operator family", () => {
+    for (const family of ["CHOP", "TOP", "SOP", "POP", "DAT", "COMP", "MAT"]) {
+      const out = parseWikiPage(PAGE.replace("parNameTOP", `parName${family}`), "fallback");
+      assert.match(out, /^\*\*Seed\*\* `seed` — /m, family);
+    }
+  });
+
   test("drops edit links, the table of contents and the footer", () => {
     const out = parseWikiPage(PAGE, "fallback");
     assert.doesNotMatch(out, /\[edit\]/);

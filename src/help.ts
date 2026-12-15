@@ -215,7 +215,7 @@ function processNode(node: any, lines: string[]): void {
       // A parameter's div has its name as a direct child. Looking any deeper would also match
       // the div around the whole page, and turn the page into one parameter.
       const parName = node.querySelector(
-        ":scope > .parNameCHOP, :scope > .parNameTOP, :scope > .parNameSOP, " +
+        ":scope > .parNameCHOP, :scope > .parNameTOP, :scope > .parNameSOP, :scope > .parNamePOP, " +
         ":scope > .parNameDAT, :scope > .parNameCOMP, :scope > .parNameMAT"
       );
       const code = node.querySelector("code");

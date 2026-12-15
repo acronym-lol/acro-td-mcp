@@ -42379,7 +42379,7 @@ function processNode(node2, lines) {
     }
     case "div": {
       const parName = node2.querySelector(
-        ":scope > .parNameCHOP, :scope > .parNameTOP, :scope > .parNameSOP, :scope > .parNameDAT, :scope > .parNameCOMP, :scope > .parNameMAT"
+        ":scope > .parNameCHOP, :scope > .parNameTOP, :scope > .parNameSOP, :scope > .parNamePOP, :scope > .parNameDAT, :scope > .parNameCOMP, :scope > .parNameMAT"
       );
       const code = node2.querySelector("code");
       if (parName && code) {
