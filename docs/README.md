@@ -66,6 +66,29 @@ The MCP server exposes 18 tools, all prefixed `td_`. Every call that changes Tou
 | `td_guide` | Curated TouchDesigner workflows and traps (the `reference/` files) |
 | `td_help` | Official TD docs: offline help from the running TD first, then docs.derivative.ca; sections and live Python members |
 
+## Using it with Derivative's TDMCP
+
+[TDMCP](https://github.com/TouchDesigner/TDMCP) is Derivative's own MCP server for TouchDesigner. Both components can sit in the same project: TDMCP listens on port 13316 by default, and AcroMCP uses 54200 to 54209. No tool names match. Ours start with `td_`, as in `td_errors`, and TDMCP's have no prefix, as in `get_errors`.
+
+Connect your agent to one of them per project. They do most of the same jobs, so with both connected it has to choose between two tools for nearly everything.
+
+TDMCP also has its own skills, all named `td-*`. They tell the agent to use TDMCP's tools and to build in small steps you've agreed on, while `td_build` makes a whole group of operators in one call. Turn them off when you use this server.
+
+**To use this server** in Claude Code, turn TDMCP off:
+
+- If you have the TouchDesigner plugin, disable it on the Installed tab of `/plugin`. That turns off both its server and its skills.
+- If you added TDMCP by hand, run `claude mcp remove touchdesigner` in the project folder, then pulse **Uninstall Skills** on the TDMCP component.
+
+**To use TDMCP instead**, remove the `acro-td-mcp` entry from the project's `.mcp.json`. To turn it off only for yourself, add this to `.claude/settings.local.json`:
+
+```json
+{
+  "disabledMcpjsonServers": ["acro-td-mcp"]
+}
+```
+
+Projects made from acro-td-core also have a `CLAUDE.md` and skills that name this server's tools, so update those too.
+
 ## Where to go next
 
 - **[HTTP API Reference](http-api)** — Endpoints exposed by the AcroMCP webserver, request/response shapes, the multi-instance registry, error semantics.
