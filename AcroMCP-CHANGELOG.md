@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.0.1] - 2026-12-15
+- `td_help` reads pages it used to garble. 33 of them, Audio Binaural CHOP and Ncam TOP among them, came out as one long parameter with no sections
+- `td_help` formats POP parameters like the other families, and code samples no longer have HTML tags in them
+- Updated node-html-parser to 9.0.22 for the css-what security alerts. The license list includes the packages it bundles
+
 ## [2.0.0] - 2026-12-02
 - **Breaking, for anything that names tools or their inputs** (an agent reads the new list when it connects, but allow-lists, scripts and prompts that name tools need updating):
   - `td_top_preview` and `td_panel_preview` are replaced by `td_view`.
