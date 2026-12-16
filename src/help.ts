@@ -6,7 +6,7 @@
 
 import { readFileSync, readdirSync, existsSync } from "fs";
 import { resolve } from "path";
-import { parse as parseHTML } from "node-html-parser";
+import { parse } from "node-html-parser";
 
 const WIKI_BASE_URL = "https://docs.derivative.ca";
 
@@ -119,6 +119,11 @@ export function buildVariants(name: string): string[] {
 // HTML → text extraction (pure)
 // ---------------------------------------------------------------------------
 
+// The parser keeps <pre> as raw text unless told otherwise, and the wiki's code samples are
+// full of syntax-coloring tags. Script and style stay raw, so their code isn't read as HTML.
+const parseHTML = (html: string) =>
+  parse(html, { blockTextElements: { script: true, noscript: true, style: true } });
+
 /**
  * Turn a MediaWiki page (offline mirror or docs.derivative.ca) into readable
  * markdown-ish text. `fallbackTitle` is used when the page has no heading.
@@ -200,6 +205,13 @@ function processNode(node: any, lines: string[]): void {
     case "p": {
       const text = node.text?.trim();
       if (text) lines.push(text, "");
+      return;
+    }
+    case "pre": {
+      // A code sample: one piece, with its line breaks and indentation
+      node.querySelectorAll("br").forEach((br: any) => br.replaceWith("\n"));
+      const text = node.text?.trim();
+      if (text) lines.push(text);
       return;
     }
     case "ul":

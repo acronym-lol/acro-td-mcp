@@ -42316,18 +42316,19 @@ function buildVariants(name) {
   }
   return variants;
 }
+var parseHTML = (html) => parse3(html, { blockTextElements: { script: true, noscript: true, style: true } });
 function parseWikiPage(html, fallbackTitle) {
   const titleMatch = html.match(/<h1[^>]*id="firstHeading"[^>]*>(.+?)<\/h1>/s);
-  const title = titleMatch ? parse3(titleMatch[1]).text.trim() : fallbackTitle;
+  const title = titleMatch ? parseHTML(titleMatch[1]).text.trim() : fallbackTitle;
   const contentMatch = html.match(
     /<div id="mw-content-text"[^>]*>([\s\S]+?)(?=<div[^>]*(?:id="catlinks"|class="printfooter"|id="mw-navigation"))/
   );
   if (!contentMatch) {
     const fallbackMatch = html.match(/<div id="mw-content-text"[^>]*>([\s\S]+?)<\/div>\s*<div/);
     if (!fallbackMatch) return title || "No content found.";
-    return formatContent(title, parse3(fallbackMatch[1]));
+    return formatContent(title, parseHTML(fallbackMatch[1]));
   }
-  const content = parse3(contentMatch[1]);
+  const content = parseHTML(contentMatch[1]);
   content.querySelectorAll("script, style, .mw-editsection, #toc, .noprint").forEach((el) => el.remove());
   return stripBoilerplate(formatContent(title, content));
 }
@@ -42366,6 +42367,12 @@ function processNode(node2, lines) {
     case "p": {
       const text2 = node2.text?.trim();
       if (text2) lines.push(text2, "");
+      return;
+    }
+    case "pre": {
+      node2.querySelectorAll("br").forEach((br) => br.replaceWith("\n"));
+      const text2 = node2.text?.trim();
+      if (text2) lines.push(text2);
       return;
     }
     case "ul":

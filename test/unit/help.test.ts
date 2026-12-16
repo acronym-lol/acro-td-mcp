@@ -69,6 +69,14 @@ describe("page parsing", () => {
     }
   });
 
+  test("code samples keep their layout and lose their coloring tags", () => {
+    const code = '<div class="mw-highlight"><pre><span></span><span class="k">def</span> <span class="nf">f</span>():\n' +
+      '    <span class="k">return</span> <span class="n">a</span> <span class="o">&lt;</span> <span class="n">b</span>\n</pre></div>';
+    const out = parseWikiPage(PAGE.replace("<table>", `${code}<table>`), "fallback");
+    assert.ok(out.includes("\ndef f():\n    return a < b\n"), out);
+    assert.doesNotMatch(out, /<\/?span/);
+  });
+
   test("drops edit links, the table of contents and the footer", () => {
     const out = parseWikiPage(PAGE, "fallback");
     assert.doesNotMatch(out, /\[edit\]/);
